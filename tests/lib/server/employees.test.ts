@@ -19,7 +19,7 @@ function validEmployeeData(overrides: Record<string, unknown> = {}) {
     role: 'executive',
     nationalId: '12345678',
     birthDate: '1990-01-01',
-    gender: 'M',
+    gender: 'male',
     tenureMonths: 24,
     createdAt: { seconds: 900 },
     createdBy: 'adminEmpresa',
@@ -123,9 +123,6 @@ describe('createEmployee', () => {
     email: 'test@co.com',
     role: 'executive',
     nationalId: '12345678',
-    birthDate: '1990-01-01',
-    gender: 'male',
-    tenureMonths: 24,
   };
 
   it('rejects missing email (Zod validation)', async () => {
@@ -147,6 +144,52 @@ describe('createEmployee', () => {
     await expect(
       createEmployee(db, { ...validInput, name: '' }, 'cmp-1', 'actor-uid')
     ).rejects.toThrow();
+  });
+
+  it('4-field input (without birthDate, gender, tenureMonths) writes intake fields as null', async () => {
+    const employeesColDocRef = {
+      id: 'new-emp-123',
+      set: vi.fn().mockResolvedValue(undefined),
+    };
+    const auditColDocRef = {
+      id: 'audit-1',
+      set: vi.fn().mockResolvedValue(undefined),
+    };
+    const employeesCol = {
+      doc: vi.fn().mockReturnValue(employeesColDocRef),
+    };
+    const auditCol = {
+      doc: vi.fn().mockReturnValue(auditColDocRef),
+    };
+    const companyDocRef = {
+      collection: vi.fn((name: string) => (name === 'audit' ? auditCol : employeesCol)),
+    };
+    const tx = {
+      get: (ref: { get: () => Promise<unknown> }) => ref.get(),
+      set: (ref: { set: (v: unknown) => unknown }, v: unknown) => ref.set(v),
+      update: (ref: { update: (v: unknown) => unknown }, v: unknown) => ref.update(v),
+    };
+    const db = {
+      collection: vi.fn().mockReturnValue({ doc: vi.fn().mockReturnValue(companyDocRef) }),
+      runTransaction: vi.fn(async (cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
+    } as unknown as Firestore;
+
+    // Note: validInput now has only 4 fields (no birthDate, gender, tenureMonths)
+    const result = await createEmployee(db, validInput, 'cmp-1', 'actor-uid');
+
+    expect(result.id).toBe('new-emp-123');
+    expect(employeesColDocRef.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Test',
+        email: 'test@co.com',
+        role: 'executive',
+        nationalId: '12345678',
+        birthDate: null,
+        gender: null,
+        tenureMonths: null,
+        createdBy: 'actor-uid',
+      })
+    );
   });
 
   it('writes employee with companyId from param, not from input', async () => {

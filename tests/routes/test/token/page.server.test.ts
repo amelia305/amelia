@@ -12,6 +12,11 @@ vi.mock('$lib/server/tokens', () => ({
   saveInProgressAnswers: vi.fn(),
 }));
 
+vi.mock('$lib/server/employees', () => ({
+  getEmployee: vi.fn(),
+  saveIntakeAnswer: vi.fn(),
+}));
+
 vi.mock('$lib/server/assessments', () => ({
   submitAssessment: vi.fn(),
 }));
@@ -33,6 +38,7 @@ vi.mock('$lib/instrument/seed', () => ({
 // Import after mocks are registered
 import { load, actions } from '../../../../src/routes/test/[token]/+page.server';
 import { readActiveToken, saveInProgressAnswers } from '$lib/server/tokens';
+import { getEmployee } from '$lib/server/employees';
 import { submitAssessment } from '$lib/server/assessments';
 import { getQuestions } from '$lib/instrument/seed';
 
@@ -72,7 +78,9 @@ function makeFormDataRequest(answers: unknown): Request {
 }
 
 function makeSaveProgressRequest(pillar: number, answers: unknown): Request {
-  const body = new URLSearchParams({ payload: JSON.stringify({ pillar, answers }) });
+  const body = new URLSearchParams({
+    payload: JSON.stringify({ kind: 'pillar', pillar, answers }),
+  });
   return new Request('http://localhost/test/tok', {
     method: 'POST',
     body: body.toString(),
@@ -125,6 +133,17 @@ describe('load', () => {
       ok: true,
       value: { ref: {} as never, data: tokenData },
     });
+    vi.mocked(getEmployee).mockResolvedValue({
+      id: 'employee-1',
+      name: 'Juan Pérez',
+      email: 'juan@co.com',
+      role: 'executive',
+      nationalId: '12345678',
+      birthDate: null,
+      gender: null,
+      tenureMonths: null,
+      archived: false,
+    });
     vi.mocked(getQuestions).mockReturnValue([]);
 
     const result = await load(makeLoadEvent('tok-abc'));
@@ -141,6 +160,17 @@ describe('load', () => {
     vi.mocked(readActiveToken).mockResolvedValue({
       ok: true,
       value: { ref: {} as never, data: tokenData },
+    });
+    vi.mocked(getEmployee).mockResolvedValue({
+      id: 'employee-1',
+      name: 'Juan Pérez',
+      email: 'juan@co.com',
+      role: 'executive',
+      nationalId: '12345678',
+      birthDate: null,
+      gender: null,
+      tenureMonths: null,
+      archived: false,
     });
 
     const result = await load(makeLoadEvent('tok-partial'));

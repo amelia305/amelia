@@ -159,6 +159,29 @@ describe('createEmployee action', () => {
     expect((result as { status: number }).status).toBe(422);
   });
 
+  it('4-field form submission (4 fields only: name, email, role, nationalId) succeeds', async () => {
+    mockCreateEmployee.mockResolvedValue({ id: 'new-emp-1' });
+    const formData = makeFormData({
+      name: 'María',
+      email: 'maria@co.com',
+      role: 'executive',
+      nationalId: '123456',
+    });
+
+    const result = await actions.createEmployee({
+      locals: makeAdminLocals(['authoritative-cmp-id']),
+      request: { formData: () => Promise.resolve(formData) } as unknown as Request,
+    } as Parameters<typeof actions['createEmployee']>[0]);
+
+    expect((result as { success: boolean }).success).toBe(true);
+    expect(mockCreateEmployee).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ name: 'María', email: 'maria@co.com', role: 'executive', nationalId: '123456' }),
+      'authoritative-cmp-id',
+      'u1'
+    );
+  });
+
   it('writes employee with companyId from locals, not from form body', async () => {
     mockCreateEmployee.mockResolvedValue({ id: 'new-emp-1' });
     const formData = makeFormData({
@@ -166,9 +189,6 @@ describe('createEmployee action', () => {
       email: 'maria@co.com',
       role: 'executive',
       nationalId: '123456',
-      birthDate: '1990-01-01',
-      gender: 'female',
-      tenureMonths: '24',
       // form body does NOT contain companyId — must not be used
     });
 
@@ -185,6 +205,50 @@ describe('createEmployee action', () => {
       'authoritative-cmp-id',
       'u1'
     );
+  });
+
+  it('strips birthDate field from FormData — not passed to service', async () => {
+    mockCreateEmployee.mockResolvedValue({ id: 'new-emp-1' });
+    const formData = makeFormData({
+      name: 'Test',
+      email: 'test@co.com',
+      role: 'executive',
+      nationalId: '123456',
+      birthDate: '1990-01-01', // This field is in FormData but should be ignored
+    });
+
+    const result = await actions.createEmployee({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(formData) } as unknown as Request,
+    } as Parameters<typeof actions['createEmployee']>[0]);
+
+    expect((result as { success: boolean }).success).toBe(true);
+    // Verify that the input passed to createEmployee does NOT contain birthDate
+    expect(mockCreateEmployee).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.not.objectContaining({ birthDate: expect.anything() }),
+      'cmp-1',
+      'u1'
+    );
+  });
+
+  it('missing nationalId field returns fail(422) with fieldErrors', async () => {
+    const formData = makeFormData({
+      name: 'Test',
+      email: 'test@co.com',
+      role: 'executive',
+      // nationalId is missing
+    });
+
+    const result = await actions.createEmployee({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(formData) } as unknown as Request,
+    } as Parameters<typeof actions['createEmployee']>[0]);
+
+    expect((result as { status: number }).status).toBe(422);
+    // SvelteKit fail() wraps data in a .data property
+    const resultData = (result as unknown as { data: Record<string, unknown> }).data || {};
+    expect(resultData.fieldErrors).toBeDefined();
   });
 
   it('returns 403 when user is not adminEmpresa', async () => {
