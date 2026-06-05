@@ -43,9 +43,6 @@ const CreateEmployeeSchema = z.object({
   email: z.string().email('Correo inválido'),
   role: RoleSchema,
   nationalId: z.string().min(1, 'Cédula requerida'),
-  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida (YYYY-MM-DD)'),
-  gender: z.enum(['male', 'female'], { required_error: 'Género requerido' }),
-  tenureMonths: z.coerce.number().int().nonnegative('Debe ser 0 o más'),
 });
 
 const ArchiveEmployeeSchema = z.object({
@@ -72,9 +69,6 @@ export const actions: Actions = {
       email: formData.get('email'),
       role: formData.get('role'),
       nationalId: formData.get('nationalId'),
-      birthDate: formData.get('birthDate'),
-      gender: formData.get('gender'),
-      tenureMonths: formData.get('tenureMonths'),
     };
 
     const parsed = CreateEmployeeSchema.safeParse(raw);

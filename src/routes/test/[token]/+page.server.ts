@@ -3,9 +3,10 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { z } from 'zod';
 import { adminDb } from '$lib/server/firebase';
 import { readActiveToken, saveInProgressAnswers } from '$lib/server/tokens';
+import { getEmployee, saveIntakeAnswer } from '$lib/server/employees';
 import { submitAssessment } from '$lib/server/assessments';
 import { getQuestions, PILLAR_NAMES } from '$lib/instrument/seed';
-import { AnswerSchema } from '$lib/types';
+import { AnswerSchema, GenderSchema } from '$lib/types';
 import type { Role, Answer, Question } from '$lib/types';
 
 const parseJsonString = (val: unknown): unknown => JSON.parse(String(val));
@@ -19,17 +20,32 @@ const PillarIndexSchema = z.union([
   z.literal(6),
 ]);
 
-const SaveProgressPayloadSchema = z
-  .object({
-    pillar: PillarIndexSchema,
-    answers: AnswerSchema.array().max(7),
-  })
-  .refine(
-    ({ pillar, answers }) => answers.every((a) => a.questionId.includes(`-p${pillar}-q`)),
-    { message: 'pillar_mismatch' }
-  );
+// z.discriminatedUnion does not accept ZodEffects (produced by .refine()), so the
+// pillar_mismatch check is applied as a superRefine on the overall union output.
+const SaveProgressDiscriminatedSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('intake'),
+      birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      gender: GenderSchema,
+      tenureMonths: z.number().int().min(0).max(600),
+    }),
+    z.object({
+      kind: z.literal('pillar'),
+      pillar: PillarIndexSchema,
+      answers: AnswerSchema.array().max(7),
+    }),
+  ])
+  .superRefine((val, ctx) => {
+    if (
+      val.kind === 'pillar' &&
+      !val.answers.every((a) => a.questionId.includes(`-p${val.pillar}-q`))
+    ) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'pillar_mismatch' });
+    }
+  });
 
-const JsonSaveProgressSchema = z.preprocess(parseJsonString, SaveProgressPayloadSchema);
+const JsonSaveProgressSchema = z.preprocess(parseJsonString, SaveProgressDiscriminatedSchema);
 
 const JsonSubmitSchema = z.preprocess(parseJsonString, AnswerSchema.array().length(42));
 
@@ -39,6 +55,7 @@ interface LoadResult {
   questions: readonly Question[];
   pillarNames: Record<1 | 2 | 3 | 4 | 5 | 6, string>;
   partialAnswers: Answer[];
+  intakeFields: { birthDate: string | null; gender: string | null; tenureMonths: number | null };
 }
 
 export const load: PageServerLoad = async ({ params }): Promise<LoadResult> => {
@@ -56,12 +73,26 @@ export const load: PageServerLoad = async ({ params }): Promise<LoadResult> => {
 
   const { data: token } = result.value;
 
+  // getEmployee requires employeeId + companyId from the token doc, so it cannot
+  // be parallelised with readActiveToken. This is a single point-read (not a
+  // collection scan) and the added latency is acceptable.
+  const employee = await getEmployee(adminDb, token.employeeId, token.companyId);
+  if (employee === null) {
+    // Token points to a non-existent employee — data integrity violation.
+    error(500, 'Employee not found for token');
+  }
+
   return {
     tokenValue: params.token,
     role: token.role,
     questions: getQuestions(token.role),
     pillarNames: PILLAR_NAMES[token.role],
     partialAnswers: token.partialAnswers ?? [],
+    intakeFields: {
+      birthDate: employee.birthDate,
+      gender: employee.gender,
+      tenureMonths: employee.tenureMonths,
+    },
   };
 };
 
@@ -79,6 +110,25 @@ export const actions: Actions = {
       return fail(400, { message: 'Invalid payload format.' });
     }
 
+    if (parsed.data.kind === 'intake') {
+      // Resolve companyId + employeeId from the token doc — never from the request body.
+      const tokenResult = await readActiveToken(adminDb, params.token);
+      if (!tokenResult.ok) {
+        return fail(tokenResult.status, { message: tokenResult.message });
+      }
+      const { companyId, employeeId } = tokenResult.value.data;
+      const intakeResult = await saveIntakeAnswer(adminDb, companyId, employeeId, {
+        birthDate: parsed.data.birthDate,
+        gender: parsed.data.gender,
+        tenureMonths: parsed.data.tenureMonths,
+      });
+      if (!intakeResult.ok) {
+        return fail(intakeResult.status, { message: intakeResult.message });
+      }
+      return { ok: true };
+    }
+
+    // kind === 'pillar' — existing flow unchanged.
     const { pillar, answers } = parsed.data;
     const result = await saveInProgressAnswers(adminDb, params.token, pillar, answers);
     if (!result.ok) {

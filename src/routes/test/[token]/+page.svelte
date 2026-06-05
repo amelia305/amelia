@@ -27,9 +27,20 @@
     introHtml: string;
   }
 
+  type IntakeField = 'birthDate' | 'gender' | 'tenureMonths';
+
+  interface IntakeEntry {
+    id: number;
+    field: IntakeField;
+    promptHtml: string;
+  }
+
   type ChatEntry =
     | { type: 'message'; entry: ChatMessage }
-    | { type: 'checkpoint'; entry: CheckpointEntry };
+    | { type: 'checkpoint'; entry: CheckpointEntry }
+    | { type: 'intake'; entry: IntakeEntry };
+
+  const INTAKE_ORDER = ['birthDate', 'gender', 'tenureMonths'] as const;
 
   const TOTAL_QUESTIONS = questions.length;
 
@@ -72,16 +83,86 @@
   let submitting = $state(false);
   // When non-null, a checkpoint is the active UI — digit keys are no-ops.
   let pendingCheckpointId = $state<number | null>(null);
+  // Tracks the currently active intake input entry id (null when no intake input is pending).
+  let activeIntakeEntryId = $state<number | null>(null);
+  let intakePhaseComplete = $state(false);
 
   let chatWrapEl = $state<HTMLDivElement | null>(null);
   let submitFormEl = $state<HTMLFormElement | null>(null);
   let answersJson = $state('');
 
+  // Birthdate select state: day → month → year (Spanish display order).
+  // Year onchange is the trigger point — it validates and calls advanceIntakeField directly.
+  let bdDay = $state('');
+  let bdMonth = $state('');
+  let bdYear = $state('');
+  let bdError = $state('');
+
+  // DOM refs for birthdate selects — used for auto-focus on sequential selection.
+  let bdMonthEl = $state<HTMLSelectElement | null>(null);
+  let bdYearEl = $state<HTMLSelectElement | null>(null);
+
+  function trySubmitBirthdate(): void {
+    if (!bdDay || !bdMonth || !bdYear) return;
+    const d = parseInt(bdDay, 10);
+    const m = parseInt(bdMonth, 10);
+    const y = parseInt(bdYear, 10);
+    // Validate: construct a Date and confirm it didn't overflow (e.g. Feb 30 → Mar 1).
+    const candidate = new Date(y, m - 1, d);
+    if (
+      candidate.getFullYear() !== y ||
+      candidate.getMonth() !== m - 1 ||
+      candidate.getDate() !== d
+    ) {
+      // Invalid date (e.g. Feb 30) — show inline error, reset day so user must re-pick.
+      bdError = 'Fecha inválida. Por favor elige un día correcto para ese mes.';
+      bdDay = '';
+      bdYear = '';
+      return;
+    }
+    bdError = '';
+    const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    // Reset selects before advancing so stale state won't re-trigger if intake re-renders.
+    bdDay = '';
+    bdMonth = '';
+    bdYear = '';
+    advanceIntakeField('birthDate', iso);
+  }
+
+  // Resolved intake: server value takes priority; fall back to sessionStorage buffer.
+  // Read once during init (inside untrack) to avoid reactive loops.
+  const resolvedIntake: Record<IntakeField, string | null> = untrack(() => {
+    const fields = data.intakeFields as { birthDate: string | null; gender: string | null; tenureMonths: number | null };
+    const result: Record<IntakeField, string | null> = {
+      birthDate: null,
+      gender: null,
+      tenureMonths: null,
+    };
+    for (const field of INTAKE_ORDER) {
+      const serverVal = fields[field];
+      if (serverVal !== null && serverVal !== undefined) {
+        result[field] = String(serverVal);
+      } else {
+        const stored = typeof sessionStorage !== 'undefined'
+          ? sessionStorage.getItem(`intake_${data.tokenValue}_${field}`)
+          : null;
+        result[field] = stored ?? null;
+      }
+    }
+    return result;
+  });
+
+  // Fields that still need to be collected (null in both server doc and sessionStorage).
+  const pendingIntakeFields = $derived(
+    INTAKE_ORDER.filter((f) => resolvedIntake[f] === null)
+  );
+
   const progressPct = $derived(Math.round((answers.length / TOTAL_QUESTIONS) * 100));
   const currentQuestion = $derived(questions[currentIndex]);
   const allAnswered = $derived(currentIndex >= TOTAL_QUESTIONS);
   const checkpointActive = $derived(pendingCheckpointId !== null);
-  const inputDisabled = $derived(typingVisible || allAnswered || submitting || checkpointActive);
+  const intakeInputActive = $derived(activeIntakeEntryId !== null);
+  const inputDisabled = $derived(typingVisible || allAnswered || submitting || checkpointActive || intakeInputActive || !intakePhaseComplete);
 
   function pushMessage(kind: MessageKind, html: string, pillarTag?: string): void {
     chatEntries = [
@@ -150,10 +231,89 @@
 
   function saveProgressInBackground(completedPillar: 1 | 2 | 3 | 4 | 5 | 6, pillarAnswers: readonly Answer[]): void {
     const body = new FormData();
-    body.set('payload', JSON.stringify({ pillar: completedPillar, answers: pillarAnswers }));
+    body.set('payload', JSON.stringify({ kind: 'pillar', pillar: completedPillar, answers: pillarAnswers }));
     fetch('?/saveProgress', { method: 'POST', body }).catch(() => {
       console.log('saveProgress failed silently', completedPillar);
     });
+  }
+
+  function saveIntakeInBackground(intake: { birthDate: string; gender: string; tenureMonths: number }): void {
+    const body = new FormData();
+    body.set('payload', JSON.stringify({ kind: 'intake', ...intake }));
+    fetch('?/saveProgress', { method: 'POST', body }).catch(() => {
+      console.log('saveIntake failed silently');
+    });
+  }
+
+  const INTAKE_PROMPTS: Record<IntakeField, string> = {
+    birthDate: '¿Cuál es tu fecha de nacimiento?',
+    gender: '¿Cuál es tu género?',
+    tenureMonths: '¿Cuántos meses llevas trabajando en la empresa? (0 si estás empezando)',
+  };
+
+  const GENDER_LABELS: Record<string, string> = {
+    male: 'Masculino',
+    female: 'Femenino',
+  };
+
+  function pushIntakeQuestion(field: IntakeField): void {
+    typingVisible = true;
+    setTimeout(() => {
+      typingVisible = false;
+      const id = nextEntryId++;
+      chatEntries = [
+        ...chatEntries,
+        {
+          type: 'intake',
+          entry: { id, field, promptHtml: INTAKE_PROMPTS[field] },
+        },
+      ];
+      activeIntakeEntryId = id;
+    }, 600);
+  }
+
+  function advanceIntakeField(field: IntakeField, value: string | number): void {
+    // Write to sessionStorage immediately (crash safety).
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(`intake_${data.tokenValue}_${field}`, String(value));
+    }
+    // Update resolved intake so pendingIntakeFields recalculates correctly.
+    resolvedIntake[field] = String(value);
+    // Push user-bubble with human-readable value.
+    const displayValue = field === 'gender' ? (GENDER_LABELS[String(value)] ?? String(value)) : String(value);
+    pushMessage('user', displayValue);
+    // Dismiss the active intake input.
+    activeIntakeEntryId = null;
+
+    const remaining = INTAKE_ORDER.filter((f) => resolvedIntake[f] === null);
+    if (remaining.length > 0) {
+      setTimeout(() => pushIntakeQuestion(remaining[0]), 300);
+    } else {
+      // All intake fields collected — fire-and-forget save, clear sessionStorage, proceed.
+      const birthDate = resolvedIntake['birthDate']!;
+      const gender = resolvedIntake['gender']!;
+      const tenureMonths = parseInt(resolvedIntake['tenureMonths']!, 10);
+      saveIntakeInBackground({ birthDate, gender, tenureMonths });
+
+      for (const f of INTAKE_ORDER) {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.removeItem(`intake_${data.tokenValue}_${f}`);
+        }
+      }
+
+      intakePhaseComplete = true;
+
+      // Proceed to pillar checkpoint / question resume.
+      const resumeIndex = partialAnswers.length;
+      const startingPillar = pillarForIndex(resumeIndex);
+      const atPillarBoundary = resumeIndex % 7 === 0;
+
+      if (atPillarBoundary) {
+        setTimeout(() => pushCheckpoint(startingPillar), 300);
+      } else {
+        setTimeout(() => revealQuestion(resumeIndex), 300);
+      }
+    }
   }
 
   function recordAnswer(value: ScaleValue): void {
@@ -226,6 +386,19 @@
           `Bienvenido/a de vuelta. Continuamos desde la pregunta ${partialAnswers.length + 1} de ${TOTAL_QUESTIONS}.`,
         );
       }
+
+      // Intake phase: ask any fields not yet in the employee doc or sessionStorage buffer.
+      // pendingIntakeFields is computed from resolvedIntake (server + sessionStorage).
+      const pending = INTAKE_ORDER.filter((f) => resolvedIntake[f] === null);
+      if (pending.length > 0) {
+        // Intake questions will set intakePhaseComplete = true when done, which then
+        // triggers the pillar checkpoint / resume logic inside advanceIntakeField.
+        setTimeout(() => pushIntakeQuestion(pending[0]), 600);
+        return;
+      }
+
+      // No intake needed — proceed directly to pillar checkpoint / question resume.
+      intakePhaseComplete = true;
 
       // Resume logic:
       // - partialAnswers.length is a multiple of 7 → user is at the START of a new pillar.
@@ -311,12 +484,125 @@
           <div class="bubble user">{item.entry.html}</div>
         </div>
       {/if}
-    {:else}
+    {:else if item.type === 'checkpoint'}
       <div class="bubble-row checkpoint-row" role="region" aria-label={item.entry.pillarTag}>
         <div class="avatar-bubble amelia-av" aria-hidden="true">A</div>
         <div class="bubble amelia checkpoint-bubble">
           <div class="pilar-tag">{item.entry.pillarTag}</div>
           {@html item.entry.introHtml}
+        </div>
+      </div>
+    {:else}
+      <!-- intake entry — Amelia prompt + inline input widget -->
+      <div class="bubble-row" role="region" aria-label="Pregunta de perfil">
+        <div class="avatar-bubble amelia-av" aria-hidden="true">A</div>
+        <div class="bubble amelia intake-bubble">
+          <p class="intake-prompt">{item.entry.promptHtml}</p>
+          {#if item.entry.id === activeIntakeEntryId}
+            {#if item.entry.field === 'birthDate'}
+              <!-- Three selects: day → month → year (Spanish locale order).
+                   Selecting day auto-focuses month; selecting year triggers validation and auto-advance. -->
+              <div class="intake-date-selects" role="group" aria-label="Fecha de nacimiento">
+                <select
+                  class="intake-select"
+                  aria-label="Día"
+                  bind:value={bdDay}
+                  onchange={() => { if (bdDay) bdMonthEl?.focus(); }}
+                >
+                  <option value="">Día</option>
+                  {#each Array.from({ length: 31 }, (_, i) => i + 1) as day (day)}
+                    <option value={String(day)}>{day}</option>
+                  {/each}
+                </select>
+                <select
+                  class="intake-select"
+                  aria-label="Mes"
+                  bind:value={bdMonth}
+                  bind:this={bdMonthEl}
+                  onchange={() => { if (bdMonth) bdYearEl?.focus(); }}
+                >
+                  <option value="">Mes</option>
+                  {#each [
+                    [1,'Enero'],[2,'Febrero'],[3,'Marzo'],[4,'Abril'],
+                    [5,'Mayo'],[6,'Junio'],[7,'Julio'],[8,'Agosto'],
+                    [9,'Septiembre'],[10,'Octubre'],[11,'Noviembre'],[12,'Diciembre']
+                  ] as [num, name] (num)}
+                    <option value={String(num)}>{name}</option>
+                  {/each}
+                </select>
+                <select
+                  class="intake-select"
+                  aria-label="Año"
+                  bind:value={bdYear}
+                  bind:this={bdYearEl}
+                  onchange={trySubmitBirthdate}
+                >
+                  <option value="">Año</option>
+                  {#each Array.from(
+                    { length: new Date().getFullYear() - 14 - (new Date().getFullYear() - 100) + 1 },
+                    (_, i) => new Date().getFullYear() - 14 - i
+                  ) as year (year)}
+                    <option value={String(year)}>{year}</option>
+                  {/each}
+                </select>
+              </div>
+              {#if bdError}
+                <p class="intake-date-error" role="alert">{bdError}</p>
+              {/if}
+            {:else if item.entry.field === 'gender'}
+              <div class="intake-gender-row">
+                <button
+                  type="button"
+                  class="intake-gender-btn"
+                  aria-label="Masculino"
+                  onclick={() => advanceIntakeField('gender', 'male')}
+                  onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); advanceIntakeField('gender', 'male'); } }}
+                  tabindex={0}
+                >
+                  Masculino
+                </button>
+                <button
+                  type="button"
+                  class="intake-gender-btn"
+                  aria-label="Femenino"
+                  onclick={() => advanceIntakeField('gender', 'female')}
+                  onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); advanceIntakeField('gender', 'female'); } }}
+                  tabindex={0}
+                >
+                  Femenino
+                </button>
+              </div>
+            {:else}
+              <div class="intake-input-row">
+                <input
+                  type="number"
+                  min="0"
+                  max="600"
+                  class="intake-number-input"
+                  aria-label="Meses de antigüedad"
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      const target = e.currentTarget as HTMLInputElement;
+                      const val = parseInt(target.value, 10);
+                      if (!isNaN(val) && val >= 0 && val <= 600) advanceIntakeField('tenureMonths', val);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  class="intake-confirm-btn"
+                  aria-label="Confirmar antigüedad"
+                  onclick={(e) => {
+                    const input = (e.currentTarget as HTMLElement).previousElementSibling as HTMLInputElement;
+                    const val = parseInt(input?.value ?? '', 10);
+                    if (!isNaN(val) && val >= 0 && val <= 600) advanceIntakeField('tenureMonths', val);
+                  }}
+                >
+                  Confirmar
+                </button>
+              </div>
+            {/if}
+          {/if}
         </div>
       </div>
     {/if}
@@ -356,6 +642,11 @@
         Continuar →
       </button>
       <p class="shortcut-hint">Presiona Enter o Espacio para continuar</p>
+    {:else if !intakePhaseComplete}
+      <!-- Intake phase: scale buttons hidden; input widget is inside the chat bubble above -->
+      <div class="status-message" role="status" aria-live="polite">
+        Responde en el chat…
+      </div>
     {:else}
       <div
         class="scale-row"
@@ -709,6 +1000,123 @@
     color: var(--muted);
     font-size: 14px;
     padding: 12px;
+  }
+
+  .intake-bubble {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .intake-prompt {
+    margin: 0;
+  }
+
+  /* Intake input widgets — styled to feel like part of the bot bubble, not standalone forms. */
+
+  .intake-input-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  /* Shared base for number input and selects: soft inset look matching the bubble interior. */
+  .intake-number-input,
+  .intake-select {
+    padding: 7px 10px;
+    border: 1px solid rgba(26, 95, 168, 0.2);
+    border-radius: 10px;
+    font-size: 14px;
+    font-family: inherit;
+    color: var(--text);
+    background: rgba(245, 247, 250, 0.7);
+    outline: none;
+    transition: border-color 0.15s, background 0.15s;
+  }
+
+  .intake-number-input {
+    flex: 1;
+    min-width: 0;
+    max-width: 120px;
+  }
+
+  .intake-number-input:focus,
+  .intake-select:focus {
+    border-color: var(--blue);
+    background: var(--white);
+  }
+
+  /* Three-select date row */
+  .intake-date-selects {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .intake-date-selects .intake-select {
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+  }
+
+  /* Inline error shown when birthdate validation fails (e.g. Feb 30). */
+  .intake-date-error {
+    font-size: 12px;
+    color: #e74c3c;
+    margin: 0;
+    padding-top: 2px;
+  }
+
+  /* Confirm button — only used for tenure; kept subtle to match bubble style */
+  .intake-confirm-btn {
+    padding: 7px 14px;
+    background: var(--blue);
+    color: white;
+    border: none;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: background 0.2s;
+    white-space: nowrap;
+  }
+
+  .intake-confirm-btn:hover {
+    background: var(--blue-d);
+  }
+
+  /* Gender buttons — pill style, feel like choices inside the bubble */
+  .intake-gender-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .intake-gender-btn {
+    flex: 1;
+    padding: 9px 18px;
+    background: rgba(26, 95, 168, 0.06);
+    color: var(--blue);
+    border: 1px solid rgba(26, 95, 168, 0.25);
+    border-radius: 100px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: background 0.2s, color 0.2s, border-color 0.2s;
+  }
+
+  .intake-gender-btn:hover {
+    background: var(--blue);
+    color: white;
+    border-color: var(--blue);
+  }
+
+  .intake-gender-btn:focus-visible {
+    outline: 2px solid var(--gold);
+    outline-offset: 2px;
   }
 
   @media (max-width: 540px) {

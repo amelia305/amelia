@@ -155,67 +155,6 @@
           {/if}
         </div>
 
-        <div>
-          <label for="birthDate" class="block text-sm font-medium text-slate-700 mb-1">
-            Fecha de nacimiento
-          </label>
-          <input
-            id="birthDate"
-            name="birthDate"
-            type="date"
-            required
-            disabled={submitting}
-            class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm
-                   focus:outline-none focus:ring-2 focus:ring-[#003366] focus:border-transparent
-                   disabled:bg-slate-50"
-          />
-          {#if form && 'fieldErrors' in form && form.fieldErrors?.birthDate}
-            <p class="mt-1 text-xs text-red-600">{form.fieldErrors.birthDate[0]}</p>
-          {/if}
-        </div>
-
-        <div>
-          <label for="gender" class="block text-sm font-medium text-slate-700 mb-1">
-            Género
-          </label>
-          <select
-            id="gender"
-            name="gender"
-            required
-            disabled={submitting}
-            class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white
-                   focus:outline-none focus:ring-2 focus:ring-[#003366] focus:border-transparent
-                   disabled:bg-slate-50"
-          >
-            <option value="">Seleccionar…</option>
-            <option value="male">Masculino</option>
-            <option value="female">Femenino</option>
-          </select>
-          {#if form && 'fieldErrors' in form && form.fieldErrors?.gender}
-            <p class="mt-1 text-xs text-red-600">{form.fieldErrors.gender[0]}</p>
-          {/if}
-        </div>
-
-        <div>
-          <label for="tenureMonths" class="block text-sm font-medium text-slate-700 mb-1">
-            Antigüedad (meses)
-          </label>
-          <input
-            id="tenureMonths"
-            name="tenureMonths"
-            type="number"
-            min="0"
-            required
-            disabled={submitting}
-            class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm
-                   focus:outline-none focus:ring-2 focus:ring-[#003366] focus:border-transparent
-                   disabled:bg-slate-50"
-          />
-          {#if form && 'fieldErrors' in form && form.fieldErrors?.tenureMonths}
-            <p class="mt-1 text-xs text-red-600">{form.fieldErrors.tenureMonths[0]}</p>
-          {/if}
-        </div>
-
         <div class="sm:col-span-3 flex gap-3 justify-end">
           <button
             type="button"

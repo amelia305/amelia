@@ -1,7 +1,8 @@
 import { Timestamp } from 'firebase-admin/firestore';
 import type { Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
-import { EmployeeSchema, RoleSchema, type Role } from '$lib/types';
+import { EmployeeSchema, RoleSchema, type Role, type Gender, type Employee, type IntakePayload } from '$lib/types';
+import type { TokenResult } from './tokens';
 import { tsToDate } from './utils';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -20,9 +21,9 @@ export interface EmployeeRow {
 
 export interface EmployeeDetail extends EmployeeRow {
   nationalId: string;
-  birthDate: string;
-  gender: string;
-  tenureMonths: number;
+  birthDate: string | null;
+  gender: Gender | null;
+  tenureMonths: number | null;
 }
 
 // Extend the canonical schema to include the `archived` soft-delete flag.
@@ -35,9 +36,6 @@ const CreateEmployeeInputSchema = z.object({
   email: z.string().email('Correo inválido'),
   role: RoleSchema,
   nationalId: z.string().min(1, 'Cédula requerida'),
-  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida (YYYY-MM-DD)'),
-  gender: z.enum(['male', 'female'], { required_error: 'Género requerido' }),
-  tenureMonths: z.coerce.number().int().nonnegative('Debe ser 0 o más'),
 });
 
 export type CreateEmployeeInput = z.infer<typeof CreateEmployeeInputSchema>;
@@ -114,9 +112,10 @@ export async function getEmployee(
     email: parsed.data.email,
     role: parsed.data.role,
     nationalId: parsed.data.nationalId,
-    birthDate: parsed.data.birthDate,
-    gender: parsed.data.gender,
-    tenureMonths: parsed.data.tenureMonths,
+    // Pre-T1 docs may lack these fields; treat undefined as null.
+    birthDate: parsed.data.birthDate ?? null,
+    gender: parsed.data.gender ?? null,
+    tenureMonths: parsed.data.tenureMonths ?? null,
     activeToken: parsed.data.activeToken,
     latestAssessmentId: parsed.data.latestAssessmentId,
     latestIsme: parsed.data.latestIsme ?? null,
@@ -151,9 +150,9 @@ export async function createEmployee(
       email: parsed.email,
       role: parsed.role,
       nationalId: parsed.nationalId,
-      birthDate: parsed.birthDate,
-      gender: parsed.gender,
-      tenureMonths: parsed.tenureMonths,
+      birthDate: null,
+      gender: null,
+      tenureMonths: null,
       createdAt: now,
       createdBy: actorUid,
     });
@@ -166,6 +165,45 @@ export async function createEmployee(
   });
 
   return { id: employeeRef.id };
+}
+
+// ─── Intake ───────────────────────────────────────────────────────────────────
+
+/**
+ * Pure function — returns a new Employee with intake fields applied.
+ * Original object reference is unchanged.
+ */
+export function applyIntakeAnswers(employee: Employee, intake: IntakePayload): Employee {
+  return { ...employee, ...intake };
+}
+
+/**
+ * Write all 3 intake fields to the employee doc in a single update call.
+ * `companyId` and `employeeId` always come from the resolved token doc — never
+ * from untrusted request input.
+ */
+export async function saveIntakeAnswer(
+  db: Firestore,
+  companyId: string,
+  employeeId: string,
+  intake: IntakePayload
+): Promise<TokenResult<void>> {
+  try {
+    await db
+      .collection('companies')
+      .doc(companyId)
+      .collection('employees')
+      .doc(employeeId)
+      .update({
+        birthDate: intake.birthDate,
+        gender: intake.gender,
+        tenureMonths: intake.tenureMonths,
+      });
+    return { ok: true, value: undefined };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error saving intake';
+    return { ok: false, status: 500, message };
+  }
 }
 
 // ─── Archive (soft delete) ────────────────────────────────────────────────────

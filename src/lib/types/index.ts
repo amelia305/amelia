@@ -161,14 +161,17 @@ export const CompanyStatsSchema = z.object({
 
 // ─── Employee ─────────────────────────────────────────────────────────────────
 
+export const GenderSchema = z.enum(['male', 'female']);
+export type Gender = z.infer<typeof GenderSchema>;
+
 export interface Employee {
   readonly name: string;
   readonly nationalId: string;
   readonly role: Role;
-  readonly birthDate: string;
+  readonly birthDate: string | null;
   readonly email: string;
-  readonly gender: string;
-  readonly tenureMonths: number;
+  readonly gender: Gender | null;
+  readonly tenureMonths: number | null;
   readonly activeToken?: string;
   readonly latestAssessmentId?: string;
   readonly latestIsme?: number | null;
@@ -181,16 +184,29 @@ export const EmployeeSchema = z.object({
   name: z.string().min(1),
   nationalId: z.string().min(1),
   role: RoleSchema,
-  birthDate: z.string().min(1),
+  birthDate: z.string().nullable().optional(),
   email: z.string().email(),
-  gender: z.string().min(1),
-  tenureMonths: z.number().int().nonnegative(),
+  gender: GenderSchema.nullable().optional(),
+  tenureMonths: z.number().int().min(0).max(600).nullable().optional(),
   activeToken: z.string().optional(),
   latestAssessmentId: z.string().optional(),
   latestIsme: z.number().nullable().optional(),
   latestCompletedAt: z.unknown().optional(), // Timestamp at Firestore boundary; caller casts to Date | null
   createdAt: z.unknown(),
   createdBy: z.string(),
+});
+
+/** Intake payload — all 3 fields required; sent in a single POST after tenure is collected. */
+export interface IntakePayload {
+  readonly birthDate: string;
+  readonly gender: Gender;
+  readonly tenureMonths: number;
+}
+
+export const IntakePayloadSchema = z.object({
+  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  gender: GenderSchema,
+  tenureMonths: z.number().int().min(0).max(600),
 });
 
 // ─── Company ──────────────────────────────────────────────────────────────────
