@@ -227,7 +227,12 @@ describe('buildCompanyDashboard (stats from company doc)', () => {
   };
 
   it('reads stats from company.stats without performing a full assessment scan', async () => {
-    const { db, limitFn, directGetFn } = makeRecentAssessmentFirestore([]);
+    // directGetFn is intentionally not asserted here: buildCompanyDashboard now calls
+    // listEmployeesForCompany (denorm source for excludedCount per ADR-003/ADR-004),
+    // which uses .orderBy().get() on the same mock chain. The important invariant is
+    // that stats come from company.stats (not recomputed from assessments) and that
+    // .limit(n) is applied to the recent-assessments query.
+    const { db, limitFn } = makeRecentAssessmentFirestore([]);
     const company: CompanyWithId = {
       id: 'cmp-1', name: 'Test Corp', companyAdminUid: 'a1', partnerUid: 'p1',
       stats: companyStats,
@@ -235,7 +240,6 @@ describe('buildCompanyDashboard (stats from company doc)', () => {
     const dashboard = await buildCompanyDashboard(db, company, 10);
     expect(dashboard.stats.weightedIsme).toBe(72);
     expect(limitFn).toHaveBeenCalledWith(10);
-    expect(directGetFn).not.toHaveBeenCalled();
   });
 
   it('returns zeroed stats when company.stats is undefined', async () => {

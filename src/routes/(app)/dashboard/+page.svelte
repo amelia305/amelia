@@ -170,6 +170,27 @@
             </div>
           </div>
 
+          <!-- Excluidos card -->
+          {#if dashboard.excludedCount > 0}
+            <div class="bg-amber-50 rounded-2xl shadow-sm border border-amber-200 p-6 flex items-center gap-4">
+              <div class="flex-shrink-0 w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"
+                  fill="none" stroke="#b45309" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/>
+                  <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+              </div>
+              <div>
+                <p class="text-sm font-semibold text-amber-800">
+                  {dashboard.excludedCount} empleado{dashboard.excludedCount !== 1 ? 's' : ''} excluido{dashboard.excludedCount !== 1 ? 's' : ''} de estadísticos
+                </p>
+                <p class="text-xs text-amber-700 mt-0.5">
+                  Antigüedad insuficiente (&lt;3 meses) — no contribuye{dashboard.excludedCount !== 1 ? 'n' : ''} al índice ISME.
+                </p>
+              </div>
+            </div>
+          {/if}
+
           <!-- Nivel 3: Evaluaciones recientes -->
           {#if dashboard.recentAssessments.length > 0}
             <div class="bg-white rounded-2xl shadow-sm border-l-8 border-purple-500 p-6">
@@ -199,7 +220,7 @@
                   </thead>
                   <tbody>
                     {#each dashboard.recentAssessments as assessment (assessment.id)}
-                      {@const ad = getDiagnosis(assessment.isme)}
+                      {@const ad = assessment.isme !== null ? getDiagnosis(assessment.isme) : null}
                       <tr class="border-t border-slate-100 hover:bg-slate-50 transition-colors">
                         <td class="px-4 py-3">
                           <a
@@ -210,7 +231,9 @@
                           </a>
                         </td>
                         <td class="px-4 py-3 text-slate-600">{ROLE_LABELS[assessment.role]}</td>
-                        <td class="px-4 py-3 font-bold {ad.colorClass}">{assessment.isme}</td>
+                        <td class="px-4 py-3 font-bold {ad ? ad.colorClass : 'text-slate-400'}">
+                          {assessment.excludedFromStats ? 'Excluido' : assessment.isme}
+                        </td>
                         <td class="px-4 py-3 text-slate-500">{formatDate(assessment.completedAt)}</td>
                       </tr>
                     {/each}

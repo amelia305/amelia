@@ -7,6 +7,14 @@ import { getQuestions, INSTRUMENT_VERSION } from '$lib/instrument/seed';
 import { scoreAnswers, calculateIsme, computeCompanyStats } from '$lib/server/scoring';
 import { markTokenCompleted } from '$lib/server/tokens';
 
+type ExcludeArgs = {
+  tokenValue: string;
+  companyId: string;
+  employeeId: string;
+  role: Role;
+  tenureMonths: number;
+};
+
 type SubmitArgs = {
   tokenValue: string;
   companyId: string;
@@ -87,6 +95,76 @@ export async function submitAssessment(
         assessmentId,
         role: args.role,
         isme,
+      },
+    });
+  });
+
+  return { assessmentId };
+}
+
+export async function submitExcludedAssessment(
+  db: Firestore,
+  args: ExcludeArgs
+): Promise<{ assessmentId: string }> {
+  const tokenRef = db.collection('tokens').doc(args.tokenValue);
+  const companyRef = db.collection('companies').doc(args.companyId);
+  const employeeRef = companyRef.collection('employees').doc(args.employeeId);
+  const assessmentRef = companyRef.collection('assessments').doc();
+  const auditRef = companyRef.collection('audit').doc();
+
+  const assessmentId = assessmentRef.id;
+
+  await db.runTransaction(async (t) => {
+    const tokenSnap = await t.get(tokenRef);
+
+    const tokenStatus = tokenSnap.data()?.['status'];
+    if (tokenStatus !== 'pending' && tokenStatus !== 'inProgress') {
+      throw error(409, 'ALREADY_COMPLETED');
+    }
+
+    const tokenExpiresAt = tokenSnap.data()?.['expiresAt'];
+    if (tokenExpiresAt instanceof Timestamp && tokenExpiresAt.toMillis() < Date.now()) {
+      throw error(410, 'Token has expired');
+    }
+
+    const now = Timestamp.now();
+
+    t.set(assessmentRef, {
+      employeeId: args.employeeId,
+      role: args.role,
+      answers: [],
+      scoresByPillar: null,
+      isme: null,
+      completedAt: now,
+      instrumentVersion: INSTRUMENT_VERSION,
+      excludedFromStats: true,
+      excludedReason: 'insufficient_tenure',
+      excludedTenureMonths: args.tenureMonths,
+    });
+
+    markTokenCompleted(t, tokenRef, now);
+
+    t.update(employeeRef, {
+      latestAssessmentId: assessmentId,
+      latestIsme: null,
+      latestCompletedAt: now,
+      latestExcludedReason: 'insufficient_tenure',
+      activeToken: FieldValue.delete(),
+    });
+
+    // NOTE: company stats doc is intentionally NOT updated — excluded assessments
+    // contribute zero to the ISME. The stats doc reflects only active assessments.
+
+    t.set(auditRef, {
+      action: 'assessment.excluded',
+      actorUid: args.employeeId,
+      timestamp: now,
+      meta: {
+        tokenValue: args.tokenValue,
+        assessmentId,
+        role: args.role,
+        excludedReason: 'insufficient_tenure',
+        tenureMonths: args.tenureMonths,
       },
     });
   });

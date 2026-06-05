@@ -17,6 +17,22 @@ vi.mock('$lib/server/employees', () => ({
   saveIntakeAnswer: vi.fn(),
 }));
 
+vi.mock('$lib/server/assessments', () => ({
+  submitExcludedAssessment: vi.fn(),
+}));
+
+vi.mock('@sveltejs/kit', async () => {
+  const actual = await vi.importActual('@sveltejs/kit');
+  return {
+    ...actual,
+    redirect: vi.fn((status, path) => {
+      const error = new Error(`REDIRECT_${status}_${path}`);
+      error.name = 'SvelteKitRedirectError';
+      throw error;
+    }),
+  };
+});
+
 vi.mock('$lib/instrument/seed', () => ({
   getQuestions: vi.fn(() => []),
   PILLAR_NAMES: {
@@ -35,6 +51,7 @@ vi.mock('$lib/instrument/seed', () => ({
 import { load, actions } from '../../../../src/routes/test/[token]/+page.server';
 import { readActiveToken, saveInProgressAnswers } from '$lib/server/tokens';
 import { getEmployee, saveIntakeAnswer } from '$lib/server/employees';
+import { submitExcludedAssessment } from '$lib/server/assessments';
 import { getQuestions } from '$lib/instrument/seed';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -366,6 +383,171 @@ describe('actions.saveProgress — kind: "intake"', () => {
     // SvelteKit fail() wraps data in a .data property
     const resultData = (result as unknown as { data: Record<string, unknown> }).data || {};
     expect(resultData.message).toBe('Firestore error');
+  });
+
+  it('tenureMonths < 3 (tenure=0) calls submitExcludedAssessment and redirects to /test/thank-you?reason=excluded', async () => {
+    const tokenData = pendingTokenValue({
+      role: 'operational',
+    });
+    vi.mocked(readActiveToken).mockResolvedValue({
+      ok: true,
+      value: { ref: {} as never, data: tokenData },
+    });
+    vi.mocked(saveIntakeAnswer).mockResolvedValue({ ok: true, value: undefined });
+    vi.mocked(submitExcludedAssessment).mockResolvedValue({ assessmentId: 'assessment-001' });
+
+    const payload = {
+      kind: 'intake',
+      birthDate: '1990-01-15',
+      gender: 'male',
+      tenureMonths: 0,
+    };
+
+    try {
+      await actions.saveProgress(
+        makeActionEvent('tok-abc', makeSaveProgressRequest(payload))
+      );
+      throw new Error('Expected redirect to be thrown');
+    } catch (err: any) {
+      expect(err.message).toContain('REDIRECT_303_/test/thank-you?reason=excluded');
+    }
+
+    expect(submitExcludedAssessment).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        tokenValue: 'tok-abc',
+        companyId: 'company-1',
+        employeeId: 'employee-1',
+        role: 'operational',
+        tenureMonths: 0,
+      })
+    );
+  });
+
+  it('tenureMonths < 3 (tenure=1) calls submitExcludedAssessment and redirects', async () => {
+    const tokenData = pendingTokenValue();
+    vi.mocked(readActiveToken).mockResolvedValue({
+      ok: true,
+      value: { ref: {} as never, data: tokenData },
+    });
+    vi.mocked(saveIntakeAnswer).mockResolvedValue({ ok: true, value: undefined });
+    vi.mocked(submitExcludedAssessment).mockResolvedValue({ assessmentId: 'assessment-002' });
+
+    const payload = {
+      kind: 'intake',
+      birthDate: '1990-01-15',
+      gender: 'female',
+      tenureMonths: 1,
+    };
+
+    try {
+      await actions.saveProgress(
+        makeActionEvent('tok-abc', makeSaveProgressRequest(payload))
+      );
+      throw new Error('Expected redirect to be thrown');
+    } catch (err: any) {
+      expect(err.message).toContain('REDIRECT_303_/test/thank-you?reason=excluded');
+    }
+
+    expect(submitExcludedAssessment).toHaveBeenCalled();
+  });
+
+  it('tenureMonths < 3 (tenure=2) calls submitExcludedAssessment and redirects', async () => {
+    const tokenData = pendingTokenValue();
+    vi.mocked(readActiveToken).mockResolvedValue({
+      ok: true,
+      value: { ref: {} as never, data: tokenData },
+    });
+    vi.mocked(saveIntakeAnswer).mockResolvedValue({ ok: true, value: undefined });
+    vi.mocked(submitExcludedAssessment).mockResolvedValue({ assessmentId: 'assessment-003' });
+
+    const payload = {
+      kind: 'intake',
+      birthDate: '1990-01-15',
+      gender: 'male',
+      tenureMonths: 2,
+    };
+
+    try {
+      await actions.saveProgress(
+        makeActionEvent('tok-abc', makeSaveProgressRequest(payload))
+      );
+      throw new Error('Expected redirect to be thrown');
+    } catch (err: any) {
+      expect(err.message).toContain('REDIRECT_303_/test/thank-you?reason=excluded');
+    }
+
+    expect(submitExcludedAssessment).toHaveBeenCalled();
+  });
+
+  it('tenureMonths >= 3 (tenure=3) returns { ok: true } without calling submitExcludedAssessment', async () => {
+    const tokenData = pendingTokenValue();
+    vi.mocked(readActiveToken).mockResolvedValue({
+      ok: true,
+      value: { ref: {} as never, data: tokenData },
+    });
+    vi.mocked(saveIntakeAnswer).mockResolvedValue({ ok: true, value: undefined });
+
+    const payload = {
+      kind: 'intake',
+      birthDate: '1990-01-15',
+      gender: 'male',
+      tenureMonths: 3,
+    };
+
+    const result = await actions.saveProgress(
+      makeActionEvent('tok-abc', makeSaveProgressRequest(payload))
+    );
+
+    expect(result).toEqual({ ok: true });
+    expect(submitExcludedAssessment).not.toHaveBeenCalled();
+  });
+
+  it('tenureMonths >= 3 (tenure=24) returns { ok: true } without calling submitExcludedAssessment', async () => {
+    const tokenData = pendingTokenValue();
+    vi.mocked(readActiveToken).mockResolvedValue({
+      ok: true,
+      value: { ref: {} as never, data: tokenData },
+    });
+    vi.mocked(saveIntakeAnswer).mockResolvedValue({ ok: true, value: undefined });
+
+    const payload = {
+      kind: 'intake',
+      birthDate: '1990-01-15',
+      gender: 'female',
+      tenureMonths: 24,
+    };
+
+    const result = await actions.saveProgress(
+      makeActionEvent('tok-abc', makeSaveProgressRequest(payload))
+    );
+
+    expect(result).toEqual({ ok: true });
+    expect(submitExcludedAssessment).not.toHaveBeenCalled();
+  });
+
+  it('tenureMonths < 3 propagates submitExcludedAssessment errors (no longer masked as fail(500))', async () => {
+    // The bare try/catch that masked real errors as a generic fail(500) was removed
+    // (it hid token-state errors and broke the redirect). Errors now propagate so the
+    // real status/cause surfaces instead of a silent 500.
+    const tokenData = pendingTokenValue();
+    vi.mocked(readActiveToken).mockResolvedValue({
+      ok: true,
+      value: { ref: {} as never, data: tokenData },
+    });
+    vi.mocked(saveIntakeAnswer).mockResolvedValue({ ok: true, value: undefined });
+    vi.mocked(submitExcludedAssessment).mockRejectedValue(new Error('Firestore error'));
+
+    const payload = {
+      kind: 'intake',
+      birthDate: '1990-01-15',
+      gender: 'male',
+      tenureMonths: 2,
+    };
+
+    await expect(
+      actions.saveProgress(makeActionEvent('tok-abc', makeSaveProgressRequest(payload)))
+    ).rejects.toThrow('Firestore error');
   });
 });
 

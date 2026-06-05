@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import type { PageData } from './$types';
   import type { Answer, Question, Role } from '$lib/types';
-  import { RoleSchema } from '$lib/types';
+  import { RoleSchema, isExcludedTenure } from '$lib/types';
   import { PILLAR_INTROS } from '$lib/instrument/seed';
 
   const { data } = $props<{ data: PageData }>();
@@ -289,17 +289,38 @@
     if (remaining.length > 0) {
       setTimeout(() => pushIntakeQuestion(remaining[0]), 300);
     } else {
-      // All intake fields collected — fire-and-forget save, clear sessionStorage, proceed.
+      // All intake fields collected.
       const birthDate = resolvedIntake['birthDate']!;
       const gender = resolvedIntake['gender']!;
       const tenureMonths = parseInt(resolvedIntake['tenureMonths']!, 10);
-      saveIntakeInBackground({ birthDate, gender, tenureMonths });
 
       for (const f of INTAKE_ORDER) {
         if (typeof sessionStorage !== 'undefined') {
           sessionStorage.removeItem(`intake_${data.tokenValue}_${f}`);
         }
       }
+
+      // Excluded path: persist the intake (the server writes the excluded assessment
+      // and completes the token), then navigate to the thank-you page ourselves via a
+      // hard client navigation. We do NOT rely on the server's 303 being followed — a
+      // background fetch silently swallows redirects, which is the bug this fixes.
+      if (isExcludedTenure(tenureMonths)) {
+        intakePhaseComplete = true;
+        submitting = true;
+        const body = new FormData();
+        body.set('payload', JSON.stringify({ kind: 'intake', birthDate, gender, tenureMonths }));
+        fetch('?/saveProgress', { method: 'POST', body })
+          .catch(() => {
+            /* navigate regardless; the server load guard re-enforces exclusion on arrival */
+          })
+          .finally(() => {
+            window.location.href = '/test/thank-you?reason=excluded';
+          });
+        return;
+      }
+
+      // Eligible: fire-and-forget save, then proceed to the instrument.
+      saveIntakeInBackground({ birthDate, gender, tenureMonths });
 
       intakePhaseComplete = true;
 

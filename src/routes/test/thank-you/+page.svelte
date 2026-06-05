@@ -1,3 +1,10 @@
+<script lang="ts">
+  import { page } from '$app/state';
+
+  const reason = $derived(page.url.searchParams.get('reason'));
+  const isExcluded = $derived(reason === 'excluded');
+</script>
+
 <svelte:head>
   <title>Evaluación completada · Amelia</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -21,13 +28,32 @@
 
 <main class="page-center">
   <div class="card">
-    <div class="check-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="20 6 9 17 4 12" />
-      </svg>
-    </div>
-    <h1>¡Gracias por completar la evaluación!</h1>
-    <p>Tus respuestas han sido registradas. Los resultados serán compartidos contigo por tu empresa.</p>
+    {#if isExcluded}
+      <!-- Exclusion variant: neutral icon, informational message -->
+      <div class="info-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+          stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="8" x2="12" y2="12" />
+          <line x1="12" y1="16" x2="12.01" y2="16" />
+        </svg>
+      </div>
+      <h1>Muchas gracias por tu participación</h1>
+      <p>
+        En este momento no aplicas para la evaluación por tiempo de antigüedad. Agradecemos que
+        hayas completado el proceso.
+      </p>
+    {:else}
+      <!-- Standard completion variant -->
+      <div class="check-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+          stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="20 6 9 17 4 12" />
+        </svg>
+      </div>
+      <h1>¡Gracias por completar la evaluación!</h1>
+      <p>Tus respuestas han sido registradas. Los resultados serán compartidos contigo por tu empresa.</p>
+    {/if}
   </div>
 </main>
 
@@ -132,6 +158,23 @@
     width: 32px;
     height: 32px;
     stroke: white;
+  }
+
+  .info-icon {
+    width: 64px;
+    height: 64px;
+    background: #e2e8f0;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .info-icon svg {
+    width: 32px;
+    height: 32px;
+    stroke: #64748b;
   }
 
   h1 {

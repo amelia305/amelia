@@ -4,9 +4,9 @@ import { z } from 'zod';
 import { adminDb } from '$lib/server/firebase';
 import { readActiveToken, saveInProgressAnswers } from '$lib/server/tokens';
 import { getEmployee, saveIntakeAnswer } from '$lib/server/employees';
-import { submitAssessment } from '$lib/server/assessments';
+import { submitAssessment, submitExcludedAssessment } from '$lib/server/assessments';
 import { getQuestions, PILLAR_NAMES } from '$lib/instrument/seed';
-import { AnswerSchema, GenderSchema } from '$lib/types';
+import { AnswerSchema, GenderSchema, isExcludedTenure } from '$lib/types';
 import type { Role, Answer, Question } from '$lib/types';
 
 const parseJsonString = (val: unknown): unknown => JSON.parse(String(val));
@@ -82,6 +82,14 @@ export const load: PageServerLoad = async ({ params }): Promise<LoadResult> => {
     error(500, 'Employee not found for token');
   }
 
+  // Defense-in-depth: an employee whose tenure is already known to be insufficient
+  // must never reach the instrument, regardless of client state (resume, stale
+  // bundle, JS disabled). The excluded assessment itself is written by the intake
+  // action; this load guard only prevents the pillars from rendering.
+  if (employee.tenureMonths !== null && isExcludedTenure(employee.tenureMonths)) {
+    redirect(303, '/test/thank-you?reason=excluded');
+  }
+
   return {
     tokenValue: params.token,
     role: token.role,
@@ -125,6 +133,21 @@ export const actions: Actions = {
       if (!intakeResult.ok) {
         return fail(intakeResult.status, { message: intakeResult.message });
       }
+
+      // Short-circuit: employees with insufficient tenure are excluded from scoring (ADR-004).
+      // Errors from submitExcludedAssessment propagate with their real status (409/410/500)
+      // rather than being masked — redirect() throws and must not be wrapped in try/catch.
+      if (isExcludedTenure(parsed.data.tenureMonths)) {
+        await submitExcludedAssessment(adminDb, {
+          tokenValue: params.token,
+          companyId,
+          employeeId,
+          role: tokenResult.value.data.role,
+          tenureMonths: parsed.data.tenureMonths,
+        });
+        redirect(303, '/test/thank-you?reason=excluded');
+      }
+
       return { ok: true };
     }
 

@@ -17,6 +17,7 @@ export interface EmployeeRow {
   latestAssessmentId?: string;
   latestIsme?: number | null;
   latestCompletedAt?: Date | null;
+  latestExcludedReason?: 'insufficient_tenure' | null;
 }
 
 export interface EmployeeDetail extends EmployeeRow {
@@ -78,6 +79,7 @@ export async function listEmployeesForCompany(
       latestAssessmentId: parsed.data.latestAssessmentId,
       latestIsme: parsed.data.latestIsme ?? null,
       latestCompletedAt: tsToDate(parsed.data.latestCompletedAt as Timestamp | null),
+      latestExcludedReason: parsed.data.latestExcludedReason ?? null,
       archived,
     });
   }

@@ -179,6 +179,53 @@ describe('load', () => {
     expect(result.partialAnswers).toEqual(partial);
   });
 
+  it('redirects 303 to thank-you?reason=excluded when employee tenure is below threshold', async () => {
+    const tokenData = pendingTokenValue();
+    vi.mocked(readActiveToken).mockResolvedValue({
+      ok: true,
+      value: { ref: {} as never, data: tokenData },
+    });
+    vi.mocked(getEmployee).mockResolvedValue({
+      id: 'employee-1',
+      name: 'Juan Pérez',
+      email: 'juan@co.com',
+      role: 'executive',
+      nationalId: '12345678',
+      birthDate: '1990-01-01',
+      gender: 'male',
+      tenureMonths: 2,
+      archived: false,
+    });
+
+    await expect(load(makeLoadEvent('tok-excluded'))).rejects.toMatchObject({
+      status: 303,
+      location: '/test/thank-you?reason=excluded',
+    });
+  });
+
+  it('does NOT redirect when employee tenure is exactly the threshold (3 months)', async () => {
+    const tokenData = pendingTokenValue();
+    vi.mocked(readActiveToken).mockResolvedValue({
+      ok: true,
+      value: { ref: {} as never, data: tokenData },
+    });
+    vi.mocked(getEmployee).mockResolvedValue({
+      id: 'employee-1',
+      name: 'Juan Pérez',
+      email: 'juan@co.com',
+      role: 'executive',
+      nationalId: '12345678',
+      birthDate: '1990-01-01',
+      gender: 'male',
+      tenureMonths: 3,
+      archived: false,
+    });
+
+    const result = await load(makeLoadEvent('tok-eligible'));
+    if (!result) throw new Error('expected load to return data');
+    expect(result.tokenValue).toBe('tok-eligible');
+  });
+
   it('throws 404 error when token is not found', async () => {
     vi.mocked(readActiveToken).mockResolvedValue({
       ok: false,

@@ -99,16 +99,29 @@ export const TokenSchema = z.object({
   partialAnswers: z.array(AnswerSchema).optional(),
 });
 
+// ─── Antigüedad exclusion threshold (ADR-004) ──────────────────────────────────
+
+/** Tenure strictly below this many months excludes an employee from the instrument. */
+export const TENURE_EXCLUSION_THRESHOLD_MONTHS = 3;
+
+/** True when an employee's tenure is too short to take the instrument (ADR-004). */
+export function isExcludedTenure(tenureMonths: number): boolean {
+  return tenureMonths < TENURE_EXCLUSION_THRESHOLD_MONTHS;
+}
+
 // ─── Assessment ───────────────────────────────────────────────────────────────
 
 export interface Assessment {
   readonly employeeId: string;
   readonly role: Role;
   readonly answers: ReadonlyArray<Answer>;
-  readonly scoresByPillar: Readonly<Record<`p${1 | 2 | 3 | 4 | 5 | 6}`, number>>;
-  readonly isme: number;
+  readonly scoresByPillar: Readonly<Record<`p${1 | 2 | 3 | 4 | 5 | 6}`, number>> | null;
+  readonly isme: number | null;
   readonly completedAt: Date;
   readonly instrumentVersion: number;
+  readonly excludedFromStats: boolean;
+  readonly excludedReason: 'insufficient_tenure' | null;
+  readonly excludedTenureMonths: number | null;
 }
 
 export const ScoresByPillarSchema = z.object({
@@ -124,10 +137,13 @@ export const AssessmentSchema = z.object({
   employeeId: z.string(),
   role: RoleSchema,
   answers: z.array(AnswerSchema),
-  scoresByPillar: ScoresByPillarSchema,
-  isme: z.number(),
+  scoresByPillar: ScoresByPillarSchema.nullable(),
+  isme: z.number().nullable(),
   completedAt: z.any().transform((val) => val.toDate() as Date),
   instrumentVersion: z.number().int().positive(),
+  excludedFromStats: z.boolean().default(false),
+  excludedReason: z.enum(['insufficient_tenure']).nullable().default(null),
+  excludedTenureMonths: z.number().int().nullable().default(null),
 });
 
 // ─── Company Stats ────────────────────────────────────────────────────────────
@@ -176,6 +192,7 @@ export interface Employee {
   readonly latestAssessmentId?: string;
   readonly latestIsme?: number | null;
   readonly latestCompletedAt?: Date | null;
+  readonly latestExcludedReason?: 'insufficient_tenure' | null;
   readonly createdAt: Date;
   readonly createdBy: string;
 }
@@ -192,6 +209,7 @@ export const EmployeeSchema = z.object({
   latestAssessmentId: z.string().optional(),
   latestIsme: z.number().nullable().optional(),
   latestCompletedAt: z.unknown().optional(), // Timestamp at Firestore boundary; caller casts to Date | null
+  latestExcludedReason: z.enum(['insufficient_tenure']).nullable().optional(),
   createdAt: z.unknown(),
   createdBy: z.string(),
 });
@@ -253,7 +271,8 @@ export type AuditAction =
   | 'employee.archived'
   | 'token.created'
   | 'token.revoked'
-  | 'assessment.submitted';
+  | 'assessment.submitted'
+  | 'assessment.excluded';
 
 export interface AuditEntry {
   readonly action: AuditAction;

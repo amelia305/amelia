@@ -93,20 +93,38 @@
         </div>
 
         <!-- ISME + pillar scores -->
+        {#if assessment.excludedFromStats}
+          <!-- Exclusion notice -->
+          <div class="bg-amber-50 border border-amber-200 rounded-2xl p-6 text-sm text-amber-800">
+            <div class="flex items-center gap-2 mb-1">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
+                fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/>
+                <line x1="12" y1="16" x2="12.01" y2="16"/>
+              </svg>
+              <span class="font-semibold">Este empleado no fue evaluado: antigüedad insuficiente (&lt;3 meses)</span>
+            </div>
+            <p class="text-amber-700 text-xs mt-1">
+              La evaluación fue excluida de los estadísticos de la empresa. No se calculó un índice ISME.
+            </p>
+          </div>
+        {:else}
+          {@const isme = assessment.isme ?? 0}
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <!-- Global ISME -->
           <div class="bg-white rounded-2xl border-l-8 shadow-sm p-6
-            {assessment.isme >= 90 ? 'border-green-500' :
-             assessment.isme >= 60 ? 'border-blue-500' :
-             assessment.isme >= 40 ? 'border-amber-500' : 'border-red-600'}">
-            <div class="text-xs font-bold uppercase tracking-wider {getDiagColor(assessment.isme)} mb-2">
+            {isme >= 90 ? 'border-green-500' :
+             isme >= 60 ? 'border-blue-500' :
+             isme >= 40 ? 'border-amber-500' : 'border-red-600'}">
+            <div class="text-xs font-bold uppercase tracking-wider {getDiagColor(isme)} mb-2">
               Índice ISME
             </div>
             <div class="text-5xl font-bold text-slate-800 tabular-nums">
-              {assessment.isme}<span class="text-xl text-slate-400">/100</span>
+              {isme}<span class="text-xl text-slate-400">/100</span>
             </div>
-            <div class="mt-2 text-xs font-bold {getDiagColor(assessment.isme)}">
-              {getDiagLabel(assessment.isme)}
+            <div class="mt-2 text-xs font-bold {getDiagColor(isme)}">
+              {getDiagLabel(isme)}
             </div>
           </div>
 
@@ -118,7 +136,7 @@
             <div class="space-y-2">
               {#each PILLAR_KEYS as pk (pk)}
                 {@const pillarNum = parseInt(pk.slice(1)) as 1|2|3|4|5|6}
-                {@const score = (assessment.scoresByPillar as Record<string, number>)[pk] ?? 0}
+                {@const score = assessment.scoresByPillar ? (assessment.scoresByPillar as Record<string, number>)[pk] ?? 0 : 0}
                 {@const pillarName = PILLAR_NAMES[assessment.role][pillarNum]}
                 <div class="flex items-center gap-3">
                   <span class="text-xs text-slate-500 w-32 truncate">{pillarName}</span>
@@ -141,6 +159,7 @@
             </div>
           </div>
         </div>
+        {/if}
 
         <!-- Answers detail -->
         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">

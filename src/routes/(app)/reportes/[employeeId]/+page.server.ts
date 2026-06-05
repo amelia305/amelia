@@ -16,10 +16,12 @@ export interface AnswerDetail {
 export interface AssessmentDetail {
   id: string;
   role: Role;
-  isme: number;
-  scoresByPillar: Record<string, number>;
+  isme: number | null;
+  scoresByPillar: Record<string, number> | null;
   completedAt: unknown;
   answers: AnswerDetail[];
+  excludedFromStats: boolean;
+  excludedReason: 'insufficient_tenure' | null;
 }
 
 interface LoadResult {
@@ -95,6 +97,8 @@ export const load: PageServerLoad = async ({ locals, params, depends }): Promise
       scoresByPillar: parsed.data.scoresByPillar,
       completedAt: parsed.data.completedAt,
       answers: answerDetails,
+      excludedFromStats: parsed.data.excludedFromStats,
+      excludedReason: parsed.data.excludedReason,
     });
   }
 

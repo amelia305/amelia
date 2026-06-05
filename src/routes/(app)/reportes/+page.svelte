@@ -107,17 +107,23 @@
                   <td class="px-4 py-3 font-medium text-slate-800">{row.name}</td>
                   <td class="px-4 py-3 text-slate-500">{row.email}</td>
                   <td class="px-4 py-3 text-slate-600">{ROLE_LABELS[row.role]}</td>
-                  <td class="px-4 py-3 font-bold tabular-nums {getDiagColor(row.latestIsme)}">
-                    {row.latestIsme !== null ? row.latestIsme : '—'}
-                  </td>
-                  <td class="px-4 py-3">
-                    <span class="text-xs font-semibold {getDiagColor(row.latestIsme)}">
-                      {getDiagLabel(row.latestIsme)}
-                    </span>
-                  </td>
+                  {#if row.latestExcludedReason === 'insufficient_tenure'}
+                    <td class="px-4 py-3 text-slate-500 text-xs italic" colspan="2">
+                      Score no calculado: antigüedad insuficiente (&lt;3 meses)
+                    </td>
+                  {:else}
+                    <td class="px-4 py-3 font-bold tabular-nums {getDiagColor(row.latestIsme ?? null)}">
+                      {row.latestIsme !== null && row.latestIsme !== undefined ? row.latestIsme : '—'}
+                    </td>
+                    <td class="px-4 py-3">
+                      <span class="text-xs font-semibold {getDiagColor(row.latestIsme ?? null)}">
+                        {getDiagLabel(row.latestIsme ?? null)}
+                      </span>
+                    </td>
+                  {/if}
                   <td class="px-4 py-3 text-slate-500">{formatDate(row.latestCompletedAt)}</td>
                   <td class="px-4 py-3">
-                    {#if row.latestIsme !== null}
+                    {#if row.latestAssessmentId}
                       <a
                         href="/reportes/{row.id}"
                         class="text-xs font-medium text-[#003366] hover:underline"

@@ -87,6 +87,8 @@ describe('reportes/+page.server.ts load', () => {
       role: 'executive',
       latestIsme: 68,
       latestCompletedAt: mockTimestamp,
+      latestAssessmentId: 'asmt-1',
+      latestExcludedReason: null,
     });
     expect(rows[1]).toEqual({
       id: 'emp-2',
@@ -95,6 +97,8 @@ describe('reportes/+page.server.ts load', () => {
       role: 'middleManagement',
       latestIsme: 75,
       latestCompletedAt: mockTimestamp,
+      latestAssessmentId: 'asmt-2',
+      latestExcludedReason: null,
     });
 
     // Verify that adminDb.collection was NOT called (no assessment collection reads)
@@ -131,6 +135,8 @@ describe('reportes/+page.server.ts load', () => {
       role: 'operational',
       latestIsme: null,
       latestCompletedAt: null,
+      latestAssessmentId: null,
+      latestExcludedReason: null,
     });
   });
 

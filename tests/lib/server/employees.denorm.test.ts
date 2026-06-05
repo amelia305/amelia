@@ -65,6 +65,7 @@ describe('employees denormalization', () => {
         latestAssessmentId: 'asmt-1',
         latestIsme: 72,
         latestCompletedAt: mockTimestamp.toDate(),
+        latestExcludedReason: null,
       });
     });
 
@@ -115,6 +116,7 @@ describe('employees denormalization', () => {
         latestAssessmentId: undefined,
         latestIsme: null,
         latestCompletedAt: null,
+        latestExcludedReason: null,
       });
     });
 

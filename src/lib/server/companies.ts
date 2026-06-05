@@ -8,6 +8,7 @@ import {
   type RoleStats,
 } from '$lib/types';
 import { computeCompanyStats } from '$lib/server/scoring';
+import { listEmployeesForCompany } from '$lib/server/employees';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -23,14 +24,16 @@ export interface AssessmentSummary {
   id: string;
   employeeId: string;
   role: Role;
-  isme: number;
+  isme: number | null;
   completedAt: unknown;
+  excludedFromStats: boolean;
 }
 
 export interface CompanyDashboard {
   company: CompanyWithId;
   stats: Omit<CompanyStats, 'updatedAt'>;
   recentAssessments: AssessmentSummary[];
+  excludedCount: number;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -40,28 +43,41 @@ export const AssessmentRowSchema = AssessmentSchema.pick({
   role: true,
   isme: true,
   completedAt: true,
+  excludedFromStats: true,
 });
+
+/** Type predicate that narrows an assessment entry to one with a non-null isme. */
+function hasIsme(a: { role: Role; isme: number | null; excludedFromStats?: boolean }): a is { role: Role; isme: number; excludedFromStats?: boolean } {
+  return a.isme !== null;
+}
 
 /**
  * Pure function: reduces an array of assessments into CompanyStats using the
  * existing `computeCompanyStats` accumulator. Does NOT read from Firestore.
+ * Excludes assessments with `excludedFromStats: true` from the ISME calculation
+ * and returns `excludedCount` for informational display.
  */
 export function recomputeCompanyStats(
-  assessments: Array<{ role: Role; isme: number }>
-): Omit<CompanyStats, 'updatedAt'> {
-  if (assessments.length === 0) {
-    const emptyRole: RoleStats = { avgIsme: 0, count: 0 };
-    return {
-      weightedIsme: 0,
-      byRole: {
-        executive: emptyRole,
-        middleManagement: emptyRole,
-        operational: emptyRole,
-      },
-    };
+  assessments: Array<{ role: Role; isme: number | null; excludedFromStats?: boolean }>
+): Omit<CompanyStats, 'updatedAt'> & { excludedCount: number } {
+  const emptyRole: RoleStats = { avgIsme: 0, count: 0 };
+  const emptyStats = {
+    weightedIsme: 0,
+    byRole: {
+      executive: emptyRole,
+      middleManagement: emptyRole,
+      operational: emptyRole,
+    },
+  };
+
+  const excludedCount = assessments.filter((a) => a.excludedFromStats).length;
+  const active = assessments.filter((a) => !a.excludedFromStats).filter(hasIsme);
+
+  if (active.length === 0) {
+    return { ...emptyStats, excludedCount };
   }
 
-  return assessments.reduce<Omit<CompanyStats, 'updatedAt'>>(
+  const stats = active.reduce<Omit<CompanyStats, 'updatedAt'>>(
     (prev, assessment) => computeCompanyStats(prev, assessment),
     {
       weightedIsme: 0,
@@ -72,6 +88,8 @@ export function recomputeCompanyStats(
       },
     }
   );
+
+  return { ...stats, excludedCount };
 }
 
 // ─── Firestore reads ──────────────────────────────────────────────────────────
@@ -132,6 +150,7 @@ export async function listAssessmentsForCompany(
       role: parsed.data.role,
       isme: parsed.data.isme,
       completedAt: parsed.data.completedAt,
+      excludedFromStats: parsed.data.excludedFromStats,
     });
   }
   return result;
@@ -163,6 +182,7 @@ export async function listRecentAssessmentsForCompany(
       role: parsed.data.role,
       isme: parsed.data.isme,
       completedAt: parsed.data.completedAt,
+      excludedFromStats: parsed.data.excludedFromStats,
     });
   }
   return result;
@@ -172,15 +192,23 @@ export async function listRecentAssessmentsForCompany(
  * Build the dashboard payload for a single company.
  * Stats are read from the denormalized `company.stats` field (kept current by
  * `submitAssessment`). Only the N most recent assessments are fetched.
+ * `excludedCount` is sourced from the employee denorm field `latestExcludedReason`
+ * (ADR-003 pattern — no full assessment scan performed).
  */
 export async function buildCompanyDashboard(
   db: Firestore,
   company: CompanyWithId,
   recentLimit = 10
 ): Promise<CompanyDashboard> {
-  const recentAssessments = await listRecentAssessmentsForCompany(db, company.id, recentLimit);
+  const [recentAssessments, employees] = await Promise.all([
+    listRecentAssessmentsForCompany(db, company.id, recentLimit),
+    listEmployeesForCompany(db, company.id),
+  ]);
+  const excludedCount = employees.filter(
+    (e) => e.latestExcludedReason === 'insufficient_tenure'
+  ).length;
   const stats = company.stats ?? recomputeCompanyStats([]);
-  return { company, stats, recentAssessments };
+  return { company, stats, recentAssessments, excludedCount };
 }
 
 // Partial schema used only for the companyId field existence check.

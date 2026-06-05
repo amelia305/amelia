@@ -11,6 +11,8 @@ export interface EmployeeReportRow {
   role: Role;
   latestIsme: number | null;
   latestCompletedAt: Date | null;
+  latestAssessmentId: string | null;
+  latestExcludedReason: 'insufficient_tenure' | null;
 }
 
 interface LoadResult {
@@ -44,6 +46,8 @@ export const load: PageServerLoad = async ({ locals, depends }): Promise<LoadRes
             role: emp.role,
             latestIsme: emp.latestIsme ?? null,
             latestCompletedAt: emp.latestCompletedAt ?? null,
+            latestAssessmentId: emp.latestAssessmentId ?? null,
+            latestExcludedReason: emp.latestExcludedReason ?? null,
           });
         }
       })
