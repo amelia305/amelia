@@ -1,6 +1,7 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import { invalidate } from '$app/navigation';
+  import { z } from 'zod';
   import type { PageData, ActionData } from './$types';
   import type { Role } from '$lib/types';
 
@@ -19,11 +20,24 @@
     expired: { label: 'Expirado', classes: 'bg-red-50 text-red-600 border border-red-200' },
   };
 
+  const InvitationResultSchema = z.object({
+    invitation: z.object({ ok: z.boolean(), email: z.string() }),
+  });
+
   let generatingToken = $state(false);
   let revokingToken = $state<string | null>(null);
   let copiedToken = $state<string | null>(null);
+  let resendingInvitation = $state(false);
+  let invitationToast = $state<{ ok: boolean; email: string } | null>(null);
 
-  // Newly generated test URL surfaced from the last form action.
+  const invitationMessage = $derived(
+    invitationToast
+      ? invitationToast.ok
+        ? `Invitación reenviada a ${invitationToast.email}`
+        : `No se pudo enviar el correo a ${invitationToast.email}. Intentá de nuevo más tarde.`
+      : null
+  );
+
   let latestTestUrl = $derived(
     form && 'testUrl' in form && typeof form.testUrl === 'string' ? form.testUrl : null
   );
@@ -61,6 +75,29 @@
 </svelte:head>
 
 <div class="space-y-6">
+  {#if invitationMessage !== null}
+    <div
+      role="status"
+      aria-live="polite"
+      class="flex items-center justify-between gap-4 rounded-lg border px-4 py-3 text-sm
+             {invitationToast?.ok
+               ? 'bg-green-50 border-green-200 text-green-800'
+               : 'bg-amber-50 border-amber-200 text-amber-800'}"
+    >
+      <span>{invitationMessage}</span>
+      <button
+        type="button"
+        onclick={() => (invitationToast = null)}
+        onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') invitationToast = null; }}
+        tabindex="0"
+        aria-label="Cerrar notificación"
+        class="ml-2 shrink-0 text-current opacity-60 hover:opacity-100 focus:outline-none"
+      >
+        ✕
+      </button>
+    </div>
+  {/if}
+
   <!-- Breadcrumb -->
   <nav aria-label="Migas de pan" class="text-sm text-slate-500 flex items-center gap-2">
     <a href="/empleados" class="hover:text-[#003366] hover:underline">Empleados</a>
@@ -91,6 +128,40 @@
           {ROLE_LABELS[data.employee.role]}
         </span>
       </div>
+      {#if !data.employee.archived && !data.employee.latestAssessmentId}
+        <form
+          method="POST"
+          action="?/resendInvitation"
+          use:enhance={() => {
+            resendingInvitation = true;
+            return async ({ result, update }) => {
+              resendingInvitation = false;
+              if (result.type === 'success') {
+                const parsed = InvitationResultSchema.safeParse(result.data);
+                if (parsed.success) {
+                  invitationToast = parsed.data.invitation;
+                }
+                await invalidate('app:tokens');
+              } else {
+                await update();
+              }
+            };
+          }}
+        >
+          <button
+            type="submit"
+            disabled={resendingInvitation}
+            class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#003366] text-white
+                   text-sm font-semibold hover:bg-[#002244] focus:outline-none focus:ring-2
+                   focus:ring-offset-2 focus:ring-[#003366] disabled:opacity-50 transition-colors"
+            aria-label="Reenviar invitación a {data.employee.name}"
+            tabindex="0"
+            onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') (e.target as HTMLButtonElement).form?.requestSubmit(); }}
+          >
+            {resendingInvitation ? 'Enviando…' : 'Reenviar invitación'}
+          </button>
+        </form>
+      {/if}
     </div>
   </div>
 

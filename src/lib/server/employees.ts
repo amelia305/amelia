@@ -18,6 +18,7 @@ export interface EmployeeRow {
   latestIsme?: number | null;
   latestCompletedAt?: Date | null;
   latestExcludedReason?: 'insufficient_tenure' | null;
+  lastInvitationStatus?: 'sent' | 'failed' | null;
 }
 
 export interface EmployeeDetail extends EmployeeRow {
@@ -25,6 +26,7 @@ export interface EmployeeDetail extends EmployeeRow {
   birthDate: string | null;
   gender: Gender | null;
   tenureMonths: number | null;
+  lastInvitationSentAt?: Date | null;
 }
 
 // Extend the canonical schema to include the `archived` soft-delete flag.
@@ -80,6 +82,7 @@ export async function listEmployeesForCompany(
       latestIsme: parsed.data.latestIsme ?? null,
       latestCompletedAt: tsToDate(parsed.data.latestCompletedAt as Timestamp | null),
       latestExcludedReason: parsed.data.latestExcludedReason ?? null,
+      lastInvitationStatus: parsed.data.lastInvitationStatus ?? null,
       archived,
     });
   }
@@ -114,7 +117,6 @@ export async function getEmployee(
     email: parsed.data.email,
     role: parsed.data.role,
     nationalId: parsed.data.nationalId,
-    // Pre-T1 docs may lack these fields; treat undefined as null.
     birthDate: parsed.data.birthDate ?? null,
     gender: parsed.data.gender ?? null,
     tenureMonths: parsed.data.tenureMonths ?? null,
@@ -122,6 +124,8 @@ export async function getEmployee(
     latestAssessmentId: parsed.data.latestAssessmentId,
     latestIsme: parsed.data.latestIsme ?? null,
     latestCompletedAt: tsToDate(parsed.data.latestCompletedAt as Timestamp | null),
+    lastInvitationSentAt: tsToDate(parsed.data.lastInvitationSentAt as Timestamp | null),
+    lastInvitationStatus: parsed.data.lastInvitationStatus ?? null,
     archived: parsed.data.archived ?? false,
   };
 }

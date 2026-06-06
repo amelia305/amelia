@@ -66,6 +66,7 @@ describe('employees denormalization', () => {
         latestIsme: 72,
         latestCompletedAt: mockTimestamp.toDate(),
         latestExcludedReason: null,
+        lastInvitationStatus: null,
       });
     });
 
@@ -117,6 +118,7 @@ describe('employees denormalization', () => {
         latestIsme: null,
         latestCompletedAt: null,
         latestExcludedReason: null,
+        lastInvitationStatus: null,
       });
     });
 
@@ -236,6 +238,8 @@ describe('employees denormalization', () => {
         latestAssessmentId: 'asmt-1',
         latestIsme: 68,
         latestCompletedAt: mockTimestamp.toDate(),
+        lastInvitationSentAt: null,
+        lastInvitationStatus: null,
         archived: false,
       });
     });
@@ -290,6 +294,8 @@ describe('employees denormalization', () => {
         latestAssessmentId: undefined,
         latestIsme: null,
         latestCompletedAt: null,
+        lastInvitationSentAt: null,
+        lastInvitationStatus: null,
         archived: false,
       });
     });

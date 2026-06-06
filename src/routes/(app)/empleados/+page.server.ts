@@ -7,7 +7,11 @@ import {
   createEmployee,
   archiveEmployee,
 } from '$lib/server/employees';
+import { orchestrateInvitation } from '$lib/server/invitation';
 import { RoleSchema } from '$lib/types';
+import { Resend } from 'resend';
+import { RESEND_API_KEY, EMAIL_FROM } from '$env/static/private';
+import { PUBLIC_BASE_URL } from '$env/static/public';
 
 interface LoadResult {
   employees: Promise<Awaited<ReturnType<typeof listEmployeesForCompany>>>;
@@ -79,7 +83,24 @@ export const actions: Actions = {
 
     try {
       const { id } = await createEmployee(adminDb, parsed.data, companyId, user.uid);
-      return { success: true, employeeId: id };
+
+      const invitation = await orchestrateInvitation({
+        db: adminDb,
+        companyId,
+        employeeId: id,
+        employeeName: parsed.data.name,
+        employeeEmail: parsed.data.email,
+        actorUid: user.uid,
+        resend: new Resend(RESEND_API_KEY),
+        from: EMAIL_FROM,
+        baseUrl: PUBLIC_BASE_URL,
+      });
+
+      return {
+        success: true,
+        employeeId: id,
+        invitation,
+      };
     } catch (err) {
       return fail(500, { error: 'Error al crear empleado' });
     }

@@ -195,6 +195,8 @@ export interface Employee {
   readonly latestExcludedReason?: 'insufficient_tenure' | null;
   readonly createdAt: Date;
   readonly createdBy: string;
+  readonly lastInvitationSentAt?: Date | null;
+  readonly lastInvitationStatus?: 'sent' | 'failed' | null;
 }
 
 export const EmployeeSchema = z.object({
@@ -212,6 +214,8 @@ export const EmployeeSchema = z.object({
   latestExcludedReason: z.enum(['insufficient_tenure']).nullable().optional(),
   createdAt: z.unknown(),
   createdBy: z.string(),
+  lastInvitationSentAt: z.unknown().nullable().optional(),
+  lastInvitationStatus: z.enum(['sent', 'failed']).nullable().optional(),
 });
 
 /** Intake payload — all 3 fields required; sent in a single POST after tenure is collected. */

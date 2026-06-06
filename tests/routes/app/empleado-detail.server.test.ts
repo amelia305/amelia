@@ -6,11 +6,12 @@ vi.mock('$lib/server/firebase', () => ({
 }));
 
 // ─── Mock employees module ────────────────────────────────────────────────────
-const { mockGetEmployee, mockListTokensForEmployee, mockCreateTokenForEmployee, mockRevokeToken } = vi.hoisted(() => ({
+const { mockGetEmployee, mockListTokensForEmployee, mockCreateTokenForEmployee, mockRevokeToken, mockOrchestrateInvitation } = vi.hoisted(() => ({
   mockGetEmployee: vi.fn(),
   mockListTokensForEmployee: vi.fn(),
   mockCreateTokenForEmployee: vi.fn(),
   mockRevokeToken: vi.fn(),
+  mockOrchestrateInvitation: vi.fn(),
 }));
 
 vi.mock('$lib/server/employees', () => ({
@@ -23,9 +24,26 @@ vi.mock('$lib/server/tokens', () => ({
   revokeToken: mockRevokeToken,
 }));
 
+vi.mock('$lib/server/invitation', () => ({
+  orchestrateInvitation: mockOrchestrateInvitation,
+}));
+
 // ─── Mock PUBLIC_BASE_URL ─────────────────────────────────────────────────────
 vi.mock('$env/static/public', () => ({
   PUBLIC_BASE_URL: 'http://localhost:5173',
+}));
+
+// ─── Mock private environment variables ────────────────────────────────────────
+vi.mock('$env/static/private', () => ({
+  RESEND_API_KEY: 'test-api-key',
+  EMAIL_FROM: 'test@example.com',
+}));
+
+// ─── Mock Resend ──────────────────────────────────────────────────────────────
+vi.mock('resend', () => ({
+  Resend: vi.fn().mockImplementation(() => ({
+    emails: { send: vi.fn() },
+  })),
 }));
 
 import { load, actions } from '../../../src/routes/(app)/empleados/[employeeId]/+page.server';
@@ -268,5 +286,123 @@ describe('revokeToken action', () => {
     } as Parameters<typeof actions['revokeToken']>[0]);
 
     expect((result as { status: number }).status).toBe(403);
+  });
+});
+
+// ─── resendInvitation action ──────────────────────────────────────────────────
+
+describe('resendInvitation action', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('returns 403 for non-adminEmpresa role', async () => {
+    const result = await actions.resendInvitation({
+      locals: { user: { uid: 'p1', email: 'p@b.com', role: 'socio', companyIds: [] } },
+      params: { employeeId: 'emp-1' },
+      request: { formData: vi.fn() } as unknown as Request,
+    } as unknown as Parameters<typeof actions['resendInvitation']>[0]);
+
+    expect((result as { status: number }).status).toBe(403);
+  });
+
+  it('returns 404 when employee not found', async () => {
+    mockGetEmployee.mockResolvedValue(null);
+
+    const result = await actions.resendInvitation({
+      locals: makeAdminLocals(['cmp-1']),
+      params: { employeeId: 'emp-missing' },
+      request: { formData: vi.fn() } as unknown as Request,
+    } as Parameters<typeof actions['resendInvitation']>[0]);
+
+    expect((result as { status: number }).status).toBe(404);
+  });
+
+  it('returns 400 with already_completed when employee has latestAssessmentId', async () => {
+    mockGetEmployee.mockResolvedValue({
+      ...mockEmployee,
+      latestAssessmentId: 'assess-1',
+    });
+
+    const result = await actions.resendInvitation({
+      locals: makeAdminLocals(['cmp-1']),
+      params: { employeeId: 'emp-1' },
+      request: { formData: vi.fn() } as unknown as Request,
+    } as Parameters<typeof actions['resendInvitation']>[0]);
+
+    const resultData = result as { status: number; data: Record<string, string> };
+    expect(resultData.status).toBe(400);
+    expect(resultData.data.error).toBe('already_completed');
+  });
+
+  it('returns 400 with employee_archived when employee is archived', async () => {
+    mockGetEmployee.mockResolvedValue({
+      ...mockEmployee,
+      archived: true,
+    });
+
+    const result = await actions.resendInvitation({
+      locals: makeAdminLocals(['cmp-1']),
+      params: { employeeId: 'emp-1' },
+      request: { formData: vi.fn() } as unknown as Request,
+    } as Parameters<typeof actions['resendInvitation']>[0]);
+
+    const resultData = result as { status: number; data: Record<string, string> };
+    expect(resultData.status).toBe(400);
+    expect(resultData.data.error).toBe('employee_archived');
+  });
+
+  it('calls orchestrateInvitation with active token when reusing pending token', async () => {
+    mockGetEmployee.mockResolvedValue({
+      ...mockEmployee,
+      activeToken: 'active-tok-1',
+    });
+    mockOrchestrateInvitation.mockResolvedValue({
+      ok: true,
+      email: 'juan@co.com',
+    });
+
+    const result = await actions.resendInvitation({
+      locals: makeAdminLocals(['cmp-1']),
+      params: { employeeId: 'emp-1' },
+      request: { formData: vi.fn() } as unknown as Request,
+    } as Parameters<typeof actions['resendInvitation']>[0]);
+
+    expect(mockOrchestrateInvitation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        companyId: 'cmp-1',
+        employeeId: 'emp-1',
+        employeeName: 'Juan',
+        employeeEmail: 'juan@co.com',
+        actorUid: 'u1',
+        activeToken: 'active-tok-1',
+        baseUrl: 'http://localhost:5173',
+      })
+    );
+    expect((result as { success: boolean }).success).toBe(true);
+  });
+
+  it('calls orchestrateInvitation without active token when none exists', async () => {
+    mockGetEmployee.mockResolvedValue({
+      ...mockEmployee,
+      activeToken: undefined,
+    });
+    mockOrchestrateInvitation.mockResolvedValue({
+      ok: true,
+      email: 'juan@co.com',
+    });
+
+    const result = await actions.resendInvitation({
+      locals: makeAdminLocals(['cmp-1']),
+      params: { employeeId: 'emp-1' },
+      request: { formData: vi.fn() } as unknown as Request,
+    } as Parameters<typeof actions['resendInvitation']>[0]);
+
+    expect(mockOrchestrateInvitation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activeToken: undefined,
+      })
+    );
+    expect((result as { success: boolean }).success).toBe(true);
   });
 });

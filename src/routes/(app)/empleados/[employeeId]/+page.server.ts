@@ -8,15 +8,22 @@ import {
   listTokensForEmployee,
   revokeToken,
 } from '$lib/server/tokens';
+import { orchestrateInvitation } from '$lib/server/invitation';
+import { Resend } from 'resend';
+import { RESEND_API_KEY, EMAIL_FROM } from '$env/static/private';
 import { PUBLIC_BASE_URL } from '$env/static/public';
+import type { Role } from '$lib/types';
 
 interface LoadResult {
   employee: {
     id: string;
     name: string;
     email: string;
-    role: import('$lib/types').Role;
+    role: Role;
     archived: boolean;
+    latestAssessmentId?: string;
+    lastInvitationStatus: 'sent' | 'failed' | null;
+    lastInvitationSentAt: Date | null;
   };
   tokens: Array<{
     value: string;
@@ -57,19 +64,18 @@ export const load: PageServerLoad = async ({ locals, params, depends }): Promise
       email: employee.email,
       role: employee.role,
       archived: employee.archived,
+      latestAssessmentId: employee.latestAssessmentId,
+      lastInvitationStatus: employee.lastInvitationStatus ?? null,
+      lastInvitationSentAt: employee.lastInvitationSentAt ?? null,
     },
     tokens,
     companyId,
   };
 };
 
-// ─── Zod schemas ───────────────────────────────────────────────────────────────
-
 const RevokeTokenSchema = z.object({
   tokenValue: z.string().min(1),
 });
-
-// ─── Actions ──────────────────────────────────────────────────────────────────
 
 export const actions: Actions = {
   createToken: async ({ params, locals }) => {
@@ -124,5 +130,45 @@ export const actions: Actions = {
     }
 
     return { success: true };
+  },
+
+  resendInvitation: async ({ params, locals }) => {
+    const user = locals.user;
+    if (!user || user.role !== 'adminEmpresa') {
+      return fail(403, { error: 'Acceso denegado' });
+    }
+
+    const companyId = (user.companyIds ?? [])[0];
+    if (!companyId) {
+      return fail(400, { error: 'Sin empresa asignada' });
+    }
+
+    const employee = await getEmployee(adminDb, params.employeeId, companyId);
+    if (!employee) {
+      return fail(404, { error: 'Empleado no encontrado' });
+    }
+
+    if (employee.latestAssessmentId) {
+      return fail(400, { error: 'already_completed' });
+    }
+
+    if (employee.archived) {
+      return fail(400, { error: 'employee_archived' });
+    }
+
+    const invitation = await orchestrateInvitation({
+      db: adminDb,
+      companyId,
+      employeeId: params.employeeId,
+      employeeName: employee.name,
+      employeeEmail: employee.email,
+      actorUid: user.uid,
+      activeToken: employee.activeToken,
+      resend: new Resend(RESEND_API_KEY),
+      from: EMAIL_FROM,
+      baseUrl: PUBLIC_BASE_URL,
+    });
+
+    return { success: true, invitation };
   },
 };

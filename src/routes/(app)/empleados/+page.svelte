@@ -1,9 +1,14 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import { invalidate } from '$app/navigation';
+  import { z } from 'zod';
   import type { PageData, ActionData } from './$types';
   import type { Role } from '$lib/types';
   import SkeletonRow from '$lib/components/SkeletonRow.svelte';
+
+  const InvitationResultSchema = z.object({
+    invitation: z.object({ ok: z.boolean(), email: z.string() }),
+  });
 
   const { data, form }: { data: PageData; form: ActionData } = $props();
 
@@ -17,6 +22,16 @@
 
   let showForm = $state(false);
   let submitting = $state(false);
+  let resendingEmployee = $state<string | null>(null);
+  let invitationToast = $state<{ ok: boolean; email: string } | null>(null);
+
+  const invitationMessage = $derived(
+    invitationToast
+      ? invitationToast.ok
+        ? `Invitación enviada a ${invitationToast.email}`
+        : 'Empleado creado, pero el correo no se pudo enviar — usá Reenviar.'
+      : null
+  );
 </script>
 
 <svelte:head>
@@ -24,6 +39,30 @@
 </svelte:head>
 
 <div class="space-y-6">
+  <!-- Invitation toast -->
+  {#if invitationMessage !== null}
+    <div
+      role="status"
+      aria-live="polite"
+      class="flex items-center justify-between gap-4 rounded-lg border px-4 py-3 text-sm
+             {invitationToast?.ok
+               ? 'bg-green-50 border-green-200 text-green-800'
+               : 'bg-amber-50 border-amber-200 text-amber-800'}"
+    >
+      <span>{invitationMessage}</span>
+      <button
+        type="button"
+        onclick={() => (invitationToast = null)}
+        onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') invitationToast = null; }}
+        tabindex="0"
+        aria-label="Cerrar notificación"
+        class="ml-2 shrink-0 text-current opacity-60 hover:opacity-100 focus:outline-none"
+      >
+        ✕
+      </button>
+    </div>
+  {/if}
+
   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
     <div>
       <h1 class="text-3xl font-bold text-[#003366]">Empleados</h1>
@@ -66,6 +105,10 @@
             submitting = false;
             if (result.type === 'success') {
               showForm = false;
+              const parsed = InvitationResultSchema.safeParse(result.data);
+              if (parsed.success) {
+                invitationToast = parsed.data.invitation;
+              }
               await invalidate('app:employees');
             } else {
               await update();
@@ -256,6 +299,38 @@
                     >
                       Gestionar
                     </a>
+                    {#if !emp.archived && !emp.latestAssessmentId}
+                      <form
+                        method="POST"
+                        action="/empleados/{emp.id}?/resendInvitation"
+                        use:enhance={() => {
+                          resendingEmployee = emp.id;
+                          return async ({ result, update }) => {
+                            resendingEmployee = null;
+                            if (result.type === 'success') {
+                              const parsed = InvitationResultSchema.safeParse(result.data);
+                              if (parsed.success) {
+                                invitationToast = parsed.data.invitation;
+                              }
+                              await invalidate('app:employees');
+                            } else {
+                              await update();
+                            }
+                          };
+                        }}
+                      >
+                        <button
+                          type="submit"
+                          disabled={resendingEmployee === emp.id}
+                          class="text-xs text-[#003366] hover:underline focus:outline-none disabled:opacity-50"
+                          aria-label="Reenviar invitación a {emp.name}"
+                          tabindex="0"
+                          onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') (e.target as HTMLButtonElement).form?.requestSubmit(); }}
+                        >
+                          {resendingEmployee === emp.id ? 'Enviando…' : 'Reenviar'}
+                        </button>
+                      </form>
+                    {/if}
                     {#if !emp.archived}
                       <form
                         method="POST"
