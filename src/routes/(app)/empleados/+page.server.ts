@@ -6,11 +6,13 @@ import {
   listEmployeesForCompany,
   createEmployee,
   archiveEmployee,
+  bulkCreateEmployeesFromCsv,
 } from '$lib/server/employees';
 import { orchestrateInvitation } from '$lib/server/invitation';
-import { RoleSchema } from '$lib/types';
+import { parseEmployeeCsv } from '$lib/server/csv';
+import { RoleSchema, type CsvIngestResult } from '$lib/types';
 import { Resend } from 'resend';
-import { RESEND_API_KEY, EMAIL_FROM } from '$env/static/private';
+import { RESEND_API_KEY, EMAIL_FROM, CSV_MAX_ROWS } from '$env/static/private';
 import { PUBLIC_BASE_URL } from '$env/static/public';
 
 interface LoadResult {
@@ -104,6 +106,71 @@ export const actions: Actions = {
     } catch (err) {
       return fail(500, { error: 'Error al crear empleado' });
     }
+  },
+
+  uploadCsv: async ({ request, locals }) => {
+    const user = locals.user;
+    if (!user || user.role !== 'adminEmpresa') {
+      return fail(403, { error: 'Acceso denegado' });
+    }
+
+    const companyId = (user.companyIds ?? [])[0];
+    if (!companyId) {
+      return fail(400, { error: 'Sin empresa asignada' });
+    }
+
+    // Parse CSV_MAX_ROWS env var — coerce to int, default 500 on any failure.
+    const maxRows = z.coerce.number().int().min(1).catch(500).parse(CSV_MAX_ROWS);
+    const maxBytes = maxRows * 200;
+
+    const formData = await request.formData();
+    const fileRaw = formData.get('csvFile');
+
+    // Guard: must be a File (multipart upload), not a plain string.
+    const fileParsed = z.instanceof(File).safeParse(fileRaw);
+    if (!fileParsed.success) {
+      return fail(422, { error: 'Archivo CSV requerido' });
+    }
+    const file = fileParsed.data;
+
+    // Byte-size pre-check before reading the stream.
+    if (file.size > maxBytes) {
+      return fail(400, { error: 'Archivo demasiado grande' });
+    }
+
+    const text = await file.text();
+    const { rows, parseErrors } = parseEmployeeCsv(text);
+
+    // Row count check (total parsed + errors counts toward the cap).
+    if (rows.length + parseErrors.length > maxRows) {
+      return fail(400, { error: `El CSV supera las ${maxRows} filas` });
+    }
+
+    // Pre-fetch company name once — passed to bulkCreateEmployeesFromCsv so
+    // orchestrateInvitation skips 1 point-read per employee (arch amendment).
+    const companyDoc = await adminDb.collection('companies').doc(companyId).get();
+    const companyName = z.string().catch('').parse(companyDoc.data()?.['name']);
+
+    const resend = new Resend(RESEND_API_KEY);
+    const bulkResults = await bulkCreateEmployeesFromCsv(
+      { db: adminDb, resend, from: EMAIL_FROM, baseUrl: PUBLIC_BASE_URL, companyName },
+      companyId,
+      user.uid,
+      rows
+    );
+
+    // Merge parse errors into results as skipped/parse_error entries.
+    const parseErrorResults: CsvIngestResult[] = parseErrors.map(({ row }) => ({
+      kind: 'skipped',
+      reason: 'parse_error',
+      row,
+    }));
+
+    const results: CsvIngestResult[] = [...bulkResults, ...parseErrorResults].sort(
+      (a, b) => a.row - b.row
+    );
+
+    return { results };
   },
 
   archiveEmployee: async ({ request, locals }) => {

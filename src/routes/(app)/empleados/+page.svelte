@@ -3,12 +3,35 @@
   import { invalidate } from '$app/navigation';
   import { z } from 'zod';
   import type { PageData, ActionData } from './$types';
-  import type { Role } from '$lib/types';
+  import type { Role, CsvIngestResult } from '$lib/types';
   import SkeletonRow from '$lib/components/SkeletonRow.svelte';
 
   const InvitationResultSchema = z.object({
     invitation: z.object({ ok: z.boolean(), email: z.string() }),
   });
+
+  const CsvResultSchema = z.object({
+    results: z.array(
+      z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('created'), employeeId: z.string(), row: z.number() }),
+        z.object({
+          kind: z.literal('skipped'),
+          reason: z.enum(['duplicate_cedula', 'invalid_role', 'invalid_email', 'parse_error']),
+          row: z.number(),
+        }),
+      ])
+    ),
+  });
+
+  const SKIP_REASON_LABELS: Record<
+    'duplicate_cedula' | 'invalid_role' | 'invalid_email' | 'parse_error',
+    string
+  > = {
+    duplicate_cedula: 'Cédula duplicada',
+    invalid_role: 'Rol inválido',
+    invalid_email: 'Correo inválido',
+    parse_error: 'Error de formato',
+  };
 
   const { data, form }: { data: PageData; form: ActionData } = $props();
 
@@ -24,6 +47,10 @@
   let submitting = $state(false);
   let resendingEmployee = $state<string | null>(null);
   let invitationToast = $state<{ ok: boolean; email: string } | null>(null);
+
+  let showCsvPanel = $state(false);
+  let csvResults = $state<CsvIngestResult[] | null>(null);
+  let csvSubmitting = $state(false);
 
   const invitationMessage = $derived(
     invitationToast
@@ -68,21 +95,44 @@
       <h1 class="text-3xl font-bold text-[#003366]">Empleados</h1>
       <p class="text-slate-500 mt-1">Gestione los empleados y sus tokens de evaluación.</p>
     </div>
-    <button
-      onclick={() => (showForm = !showForm)}
-      class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#003366] text-white
-             text-sm font-semibold hover:bg-[#002244] focus:outline-none focus:ring-2
-             focus:ring-offset-2 focus:ring-[#003366] transition-colors"
-      aria-label="Agregar empleado"
-      aria-expanded={showForm}
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
-        fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
-        stroke-linejoin="round" aria-hidden="true">
-        <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
-      </svg>
-      Agregar empleado
-    </button>
+    <div class="flex items-center gap-2">
+      <button
+        onclick={() => (showCsvPanel = !showCsvPanel)}
+        onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') showCsvPanel = !showCsvPanel; }}
+        tabindex="0"
+        class="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#003366] text-[#003366]
+               bg-white text-sm font-semibold hover:bg-slate-50 focus:outline-none focus:ring-2
+               focus:ring-offset-2 focus:ring-[#003366] transition-colors"
+        aria-label="Cargar CSV"
+        aria-expanded={showCsvPanel}
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
+          stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+        Cargar CSV
+      </button>
+      <button
+        onclick={() => (showForm = !showForm)}
+        onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') showForm = !showForm; }}
+        tabindex="0"
+        class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#003366] text-white
+               text-sm font-semibold hover:bg-[#002244] focus:outline-none focus:ring-2
+               focus:ring-offset-2 focus:ring-[#003366] transition-colors"
+        aria-label="Agregar empleado"
+        aria-expanded={showForm}
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
+          stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+        </svg>
+        Agregar empleado
+      </button>
+    </div>
   </div>
 
   <!-- Create employee form -->
@@ -217,6 +267,139 @@
           </button>
         </div>
       </form>
+    </div>
+  {/if}
+
+  <!-- CSV upload panel -->
+  {#if showCsvPanel}
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-semibold text-slate-800">Carga masiva por CSV</h2>
+        <a
+          href="/plantilla-empleados.csv"
+          download
+          class="text-sm text-[#003366] hover:underline focus:outline-none focus:ring-2 focus:ring-[#003366] rounded"
+          aria-label="Descargar plantilla CSV"
+        >
+          Descargar plantilla
+        </a>
+      </div>
+
+      <form
+        method="POST"
+        action="?/uploadCsv"
+        enctype="multipart/form-data"
+        use:enhance={() => {
+          csvSubmitting = true;
+          csvResults = null;
+          return async ({ result, update }) => {
+            csvSubmitting = false;
+            if (result.type === 'success') {
+              const parsed = CsvResultSchema.safeParse(result.data);
+              if (parsed.success) {
+                csvResults = parsed.data.results;
+              }
+              await invalidate('app:employees');
+            } else {
+              await update();
+            }
+          };
+        }}
+        class="flex flex-col sm:flex-row items-start sm:items-end gap-4"
+        novalidate
+      >
+        <div class="flex-1">
+          <label for="csvFile" class="block text-sm font-medium text-slate-700 mb-1">
+            Archivo CSV
+          </label>
+          <input
+            id="csvFile"
+            name="csvFile"
+            type="file"
+            accept=".csv"
+            required
+            disabled={csvSubmitting}
+            tabindex="0"
+            class="block w-full text-sm text-slate-600 file:mr-4 file:py-2 file:px-4
+                   file:rounded-lg file:border-0 file:text-sm file:font-semibold
+                   file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200
+                   disabled:opacity-50"
+            aria-label="Seleccionar archivo CSV para carga masiva"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={csvSubmitting}
+          tabindex="0"
+          class="px-4 py-2 rounded-lg bg-[#003366] text-white text-sm font-semibold
+                 hover:bg-[#002244] disabled:opacity-50 transition-colors"
+        >
+          {csvSubmitting ? 'Procesando…' : 'Cargar'}
+        </button>
+      </form>
+
+      {#if csvResults !== null}
+        {@const created = csvResults.filter((r) => r.kind === 'created')}
+        {@const skipped = csvResults.filter((r) => r.kind === 'skipped')}
+        <div class="space-y-3 pt-2">
+          <p class="text-sm font-medium text-slate-700">
+            Resultado: <span class="text-green-700">{created.length} creados</span>,
+            <span class="text-amber-700">{skipped.length} omitidos</span>
+          </p>
+
+          {#if created.length > 0}
+            <div>
+              <p class="text-xs font-semibold uppercase text-slate-500 mb-1">Creados</p>
+              <div class="overflow-x-auto rounded-lg border border-slate-200">
+                <table class="w-full text-sm text-left">
+                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th class="px-3 py-2 font-semibold">Fila</th>
+                      <th class="px-3 py-2 font-semibold">ID Empleado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each created as r (r.row)}
+                      {#if r.kind === 'created'}
+                        <tr class="border-t border-slate-100">
+                          <td class="px-3 py-2 text-slate-500">{r.row}</td>
+                          <td class="px-3 py-2 font-mono text-xs text-slate-700">{r.employeeId}</td>
+                        </tr>
+                      {/if}
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          {/if}
+
+          {#if skipped.length > 0}
+            <div>
+              <p class="text-xs font-semibold uppercase text-slate-500 mb-1">Omitidos</p>
+              <div class="overflow-x-auto rounded-lg border border-slate-200">
+                <table class="w-full text-sm text-left">
+                  <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th class="px-3 py-2 font-semibold">Fila</th>
+                      <th class="px-3 py-2 font-semibold">Motivo</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each skipped as r (r.row)}
+                      {#if r.kind === 'skipped'}
+                        <tr class="border-t border-slate-100">
+                          <td class="px-3 py-2 text-slate-500">{r.row}</td>
+                          <td class="px-3 py-2 text-amber-700">{SKIP_REASON_LABELS[r.reason]}</td>
+                        </tr>
+                      {/if}
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          {/if}
+        </div>
+      {/if}
     </div>
   {/if}
 

@@ -20,6 +20,7 @@
     "@testing-library/jest-dom": "^6.4.2",
     "@testing-library/svelte": "^5.1.0",
     "@types/node": "^20.12.0",
+    "@types/papaparse": "^5.5.2",
     "autoprefixer": "^10.4.19",
     "dotenv": "^16.4.5",
     "jsdom": "^24.0.0",
@@ -39,6 +40,7 @@
     "firebase": "^10.12.0",
     "firebase-admin": "^12.1.0",
     "nanoid": "^5.0.7",
+    "papaparse": "^5.5.3",
     "resend": "^4.8.0",
     "zod": "^3.23.6"
   },

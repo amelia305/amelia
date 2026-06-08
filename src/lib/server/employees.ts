@@ -1,9 +1,12 @@
 import { Timestamp } from 'firebase-admin/firestore';
 import type { Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
-import { EmployeeSchema, RoleSchema, type Role, type Gender, type Employee, type IntakePayload } from '$lib/types';
+import { EmployeeSchema, RoleSchema, type Role, type Gender, type Employee, type IntakePayload, type CsvRow, type CsvIngestResult } from '$lib/types';
 import type { TokenResult } from './tokens';
 import { tsToDate } from './utils';
+import { mapRoleLabel } from './csv';
+import { orchestrateInvitation } from './invitation';
+import type { ResendLike } from './email';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -210,6 +213,96 @@ export async function saveIntakeAnswer(
     const message = err instanceof Error ? err.message : 'Unknown error saving intake';
     return { ok: false, status: 500, message };
   }
+}
+
+// ─── Bulk create from CSV ─────────────────────────────────────────────────────
+
+/**
+ * Process pre-validated CSV rows sequentially: skip duplicates/invalid entries,
+ * create employees and dispatch invitation emails for valid rows.
+ *
+ * - `deps.companyName` is pre-fetched by the caller so `orchestrateInvitation`
+ *   skips the redundant per-row Firestore point-read (see invitation.ts amendment).
+ * - Sequential (no Promise.all) to respect Resend rate limits.
+ * - De-dup pre-fetch uses `.select('nationalId')` directly — NOT
+ *   `listEmployeesForCompany` which intentionally omits nationalId (PII boundary).
+ *   Archived employee cedulas still count (RESOLVED open question).
+ */
+export async function bulkCreateEmployeesFromCsv(
+  deps: { db: Firestore; resend: ResendLike; from: string; baseUrl: string; companyName: string },
+  companyId: string,
+  actorUid: string,
+  rows: Array<{ row: number; data: CsvRow }>
+): Promise<CsvIngestResult[]> {
+  if (rows.length === 0) return [];
+
+  // Pre-fetch all existing nationalIds in one collection read (projection only).
+  const snap = await deps.db
+    .collection('companies')
+    .doc(companyId)
+    .collection('employees')
+    .select('nationalId')
+    .get();
+
+  const existingNationalIds = new Set<string>(
+    snap.docs.flatMap((doc) => {
+      const parsed = z.string().min(1).safeParse(doc.data()?.['nationalId']);
+      return parsed.success ? [parsed.data] : [];
+    })
+  );
+
+  // Process rows sequentially; accumulate results.
+  const results: CsvIngestResult[] = [];
+  for (const { row: rowNumber, data: csvRow } of rows) {
+    // (1) Role mapping
+    const role = mapRoleLabel(csvRow.rol);
+    if (role === null) {
+      results.push({ kind: 'skipped', reason: 'invalid_role', row: rowNumber });
+      continue;
+    }
+
+    // (2) Email validation — CsvRowSchema only checks non-empty string, so
+    //     format validation happens here, producing the explicit invalid_email reason.
+    const emailParsed = z.string().email().safeParse(csvRow.email);
+    if (!emailParsed.success) {
+      results.push({ kind: 'skipped', reason: 'invalid_email', row: rowNumber });
+      continue;
+    }
+
+    // (3) Duplicate cedula check (archived employees count)
+    if (existingNationalIds.has(csvRow.cedula)) {
+      results.push({ kind: 'skipped', reason: 'duplicate_cedula', row: rowNumber });
+      continue;
+    }
+
+    // (4) Create employee + dispatch invitation
+    const { id: employeeId } = await createEmployee(
+      deps.db,
+      { name: csvRow.nombre, email: csvRow.email, role, nationalId: csvRow.cedula },
+      companyId,
+      actorUid
+    );
+
+    // Add to in-memory set so subsequent rows in the same batch detect the duplicate.
+    existingNationalIds.add(csvRow.cedula);
+
+    await orchestrateInvitation({
+      db: deps.db,
+      companyId,
+      employeeId,
+      employeeName: csvRow.nombre,
+      employeeEmail: csvRow.email,
+      actorUid,
+      resend: deps.resend,
+      from: deps.from,
+      baseUrl: deps.baseUrl,
+      companyName: deps.companyName,
+    });
+
+    results.push({ kind: 'created', employeeId, row: rowNumber });
+  }
+
+  return results;
 }
 
 // ─── Archive (soft delete) ────────────────────────────────────────────────────

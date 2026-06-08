@@ -251,6 +251,27 @@ export const CompanySchema = z.object({
   stats: CompanyStatsSchema.optional(),
 });
 
+// ─── CSV Batch Upload ─────────────────────────────────────────────────────────
+
+/** Raw CSV row shape before role mapping — matches the four required columns.
+ *  Email is validated as a non-empty string only (not as a valid email address)
+ *  so that structurally-complete rows with a malformed email still reach
+ *  bulkCreateEmployeesFromCsv, where the explicit invalid_email skip fires.
+ *  A row missing the email column entirely (empty or absent) is still a parse_error. */
+export const CsvRowSchema = z.object({
+  nombre: z.string().min(1),
+  cedula: z.string().min(1),
+  rol: z.string().min(1),
+  email: z.string().min(1),
+});
+
+export type CsvRow = z.infer<typeof CsvRowSchema>;
+
+/** Result for a single CSV row after ingest processing. */
+export type CsvIngestResult =
+  | { kind: 'created'; employeeId: string; row: number }
+  | { kind: 'skipped'; reason: 'duplicate_cedula' | 'invalid_role' | 'invalid_email' | 'parse_error'; row: number };
+
 // ─── Partner ──────────────────────────────────────────────────────────────────
 
 export interface Partner {

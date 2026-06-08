@@ -12,16 +12,18 @@ vi.mock('$lib/server/firebase', () => ({
 }));
 
 // ─── Mock employees module ────────────────────────────────────────────────────
-const { mockListEmployeesForCompany, mockCreateEmployee, mockArchiveEmployee } = vi.hoisted(() => ({
+const { mockListEmployeesForCompany, mockCreateEmployee, mockArchiveEmployee, mockBulkCreateFromCsv } = vi.hoisted(() => ({
   mockListEmployeesForCompany: vi.fn(),
   mockCreateEmployee: vi.fn(),
   mockArchiveEmployee: vi.fn(),
+  mockBulkCreateFromCsv: vi.fn(),
 }));
 
 vi.mock('$lib/server/employees', () => ({
   listEmployeesForCompany: mockListEmployeesForCompany,
   createEmployee: mockCreateEmployee,
   archiveEmployee: mockArchiveEmployee,
+  bulkCreateEmployeesFromCsv: mockBulkCreateFromCsv,
 }));
 
 // ─── Mock tokens module ───────────────────────────────────────────────────────
@@ -51,6 +53,7 @@ vi.mock('resend', () => ({
 vi.mock('$env/static/private', () => ({
   RESEND_API_KEY: 'test_key_123',
   EMAIL_FROM: 'noreply@test.amelia.co',
+  CSV_MAX_ROWS: '500',
 }));
 
 vi.mock('$env/static/public', () => ({
@@ -82,6 +85,19 @@ function makeFormData(fields: Record<string, string>) {
   const fd = new FormData();
   for (const [k, v] of Object.entries(fields)) fd.append(k, v);
   return fd;
+}
+
+function makeMockFile(content: string, name: string = 'test.csv') {
+  // Create a File-like object that will pass instanceof(File) and has text() method
+  const file = new File([content], name, { type: 'text/csv' });
+  // Ensure text() method exists on this File object
+  if (!file.text) {
+    Object.defineProperty(file, 'text', {
+      value: async () => content,
+      configurable: true,
+    });
+  }
+  return file;
 }
 
 // ─── load ─────────────────────────────────────────────────────────────────────
@@ -614,5 +630,242 @@ describe('archiveEmployee action', () => {
     } as Parameters<typeof actions['archiveEmployee']>[0]);
 
     expect((result as { status: number }).status).toBe(403);
+  });
+});
+
+// ─── uploadCsv action ────────────────────────────────────────────────────────
+
+describe('uploadCsv action', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAdminDb.collection = vi.fn();
+  });
+
+  it('returns 403 when user is not adminEmpresa', async () => {
+    const formData = new FormData();
+    formData.append('csvFile', new File([''], 'test.csv', { type: 'text/csv' }));
+
+    const result = await actions.uploadCsv({
+      locals: { user: { uid: 'p1', email: 'p@b.com', role: 'socio', companyIds: [] } },
+      request: { formData: () => Promise.resolve(formData) } as unknown as Request,
+    } as unknown as Parameters<typeof actions['uploadCsv']>[0]);
+
+    expect((result as { status: number }).status).toBe(403);
+    expect(mockBulkCreateFromCsv).not.toHaveBeenCalled();
+  });
+
+  it('returns 422 when csvFile field is missing', async () => {
+    const formData = new FormData();
+    // No csvFile appended
+
+    const result = await actions.uploadCsv({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(formData) } as unknown as Request,
+    } as Parameters<typeof actions['uploadCsv']>[0]);
+
+    expect((result as { status: number }).status).toBe(422);
+    expect(mockBulkCreateFromCsv).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when file size exceeds maxBytes (maxRows * 200)', async () => {
+    // Create oversized content
+    const csvContent = 'nombre,cedula,rol,email\n' + 'A,1,Directivo,a@a.com\n'.repeat(501);
+    const file = makeMockFile(csvContent, 'large.csv');
+
+    const mockFormData = {
+      get: vi.fn().mockReturnValue(file),
+    };
+
+    const result = await actions.uploadCsv({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(mockFormData) } as unknown as Request,
+    } as Parameters<typeof actions['uploadCsv']>[0]);
+
+    expect((result as { status: number }).status).toBe(400);
+    expect(mockBulkCreateFromCsv).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when row count exceeds CSV_MAX_ROWS', async () => {
+    // CSV_MAX_ROWS is 500, so 501 rows should fail
+    const header = 'nombre,cedula,rol,email\n';
+    const rows = Array.from({ length: 501 }, (_, i) => `Row${i},${i},Directivo,row${i}@co.com\n`).join('');
+    const csvContent = header + rows;
+
+    const file = makeMockFile(csvContent, 'oversized.csv');
+
+    const mockFormData = {
+      get: vi.fn().mockReturnValue(file),
+    };
+
+    const result = await actions.uploadCsv({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(mockFormData) } as unknown as Request,
+    } as Parameters<typeof actions['uploadCsv']>[0]);
+
+    expect((result as { status: number }).status).toBe(400);
+    expect(mockBulkCreateFromCsv).not.toHaveBeenCalled();
+  });
+
+  it('returns valid results after processing CSV with mixed valid/invalid rows', async () => {
+    mockBulkCreateFromCsv.mockResolvedValue([
+      { kind: 'created', employeeId: 'emp-1', row: 1 },
+      { kind: 'skipped', reason: 'invalid_role', row: 2 },
+      { kind: 'created', employeeId: 'emp-3', row: 3 },
+    ]);
+
+    const mockCompanyDoc = {
+      data: () => ({ name: 'Test Company' }),
+    };
+    const mockCompaniesCollection = {
+      doc: vi.fn(() => ({
+        get: vi.fn().mockResolvedValue(mockCompanyDoc),
+      })),
+    };
+    mockAdminDb.collection.mockReturnValue(mockCompaniesCollection);
+
+    const csvContent = `nombre,cedula,rol,email
+Ana,111,Directivo,ana@co.com
+Juan,222,InvalidRole,juan@co.com
+Carlos,333,Operativo,carlos@co.com`;
+
+    const file = makeMockFile(csvContent, 'valid.csv');
+    const mockFormData = {
+      get: vi.fn().mockReturnValue(file),
+    };
+
+    const result = await actions.uploadCsv({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(mockFormData) } as unknown as Request,
+    } as Parameters<typeof actions['uploadCsv']>[0]);
+
+    expect((result as { results: unknown[] }).results).toHaveLength(3);
+    expect(mockBulkCreateFromCsv).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetches company name exactly once for multi-row upload', async () => {
+    mockBulkCreateFromCsv.mockResolvedValue([
+      { kind: 'created', employeeId: 'emp-1', row: 1 },
+      { kind: 'created', employeeId: 'emp-2', row: 2 },
+      { kind: 'created', employeeId: 'emp-3', row: 3 },
+    ]);
+
+    const mockGetDoc = vi.fn().mockResolvedValue({
+      data: () => ({ name: 'Acme Corp' }),
+    });
+    const mockCompaniesCollection = {
+      doc: vi.fn(() => ({
+        get: mockGetDoc,
+      })),
+    };
+    mockAdminDb.collection.mockReturnValue(mockCompaniesCollection);
+
+    const csvContent = `nombre,cedula,rol,email
+Ana,111,Directivo,ana@co.com
+Juan,222,Mando Medio,juan@co.com
+Carlos,333,Operativo,carlos@co.com`;
+
+    const file = makeMockFile(csvContent, 'multi.csv');
+    const mockFormData = {
+      get: vi.fn().mockReturnValue(file),
+    };
+
+    await actions.uploadCsv({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(mockFormData) } as unknown as Request,
+    } as Parameters<typeof actions['uploadCsv']>[0]);
+
+    // Verify company-doc was fetched exactly once
+    expect(mockGetDoc).toHaveBeenCalledTimes(1);
+    expect(mockBulkCreateFromCsv).toHaveBeenCalledTimes(1);
+    // Verify the companyName was passed to bulkCreateEmployeesFromCsv
+    expect(mockBulkCreateFromCsv).toHaveBeenCalledWith(
+      expect.objectContaining({
+        companyName: 'Acme Corp',
+      }),
+      'cmp-1',
+      'u1',
+      expect.any(Array)
+    );
+  });
+
+  it('sorts results by row number ascending', async () => {
+    // Fix 2: a malformed-but-present email now passes parseEmployeeCsv (CsvRowSchema
+    // only checks non-empty string) and reaches bulkCreateEmployeesFromCsv, which
+    // emits reason:'invalid_email'. The mock returns 3 results including the skip.
+    mockBulkCreateFromCsv.mockResolvedValue([
+      { kind: 'created', employeeId: 'emp-1', row: 1 },
+      { kind: 'created', employeeId: 'emp-2', row: 2 },
+      { kind: 'skipped', reason: 'invalid_email', row: 3 },
+    ]);
+
+    const mockCompanyDoc = {
+      data: () => ({ name: 'Test Company' }),
+    };
+    const mockCompaniesCollection = {
+      doc: vi.fn(() => ({
+        get: vi.fn().mockResolvedValue(mockCompanyDoc),
+      })),
+    };
+    mockAdminDb.collection.mockReturnValue(mockCompaniesCollection);
+
+    const csvContent = `nombre,cedula,rol,email
+Ana,111,Directivo,ana@co.com
+Juan,222,Mando Medio,juan@co.com
+Carlos,333,Operativo,bad-email`;
+
+    const file = makeMockFile(csvContent, 'sort.csv');
+    const mockFormData = {
+      get: vi.fn().mockReturnValue(file),
+    };
+
+    const result = await actions.uploadCsv({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(mockFormData) } as unknown as Request,
+    } as Parameters<typeof actions['uploadCsv']>[0]);
+
+    const results = (result as { results: Array<{ row: number }> }).results;
+    // Should have 2 created + 1 invalid_email skip (row 3 has bad email, NOT a parse_error)
+    expect(results).toHaveLength(3);
+    expect(results[0].row).toBe(1);
+    expect(results[1].row).toBe(2);
+    expect(results[2].row).toBe(3);
+    expect(results[2]).toEqual({ kind: 'skipped', reason: 'invalid_email', row: 3 });
+  });
+
+  it('merges parse errors into results as skipped/parse_error entries', async () => {
+    mockBulkCreateFromCsv.mockResolvedValue([
+      { kind: 'created', employeeId: 'emp-1', row: 1 },
+    ]);
+
+    const mockCompanyDoc = {
+      data: () => ({ name: 'Test Company' }),
+    };
+    const mockCompaniesCollection = {
+      doc: vi.fn(() => ({
+        get: vi.fn().mockResolvedValue(mockCompanyDoc),
+      })),
+    };
+    mockAdminDb.collection.mockReturnValue(mockCompaniesCollection);
+
+    // This CSV has one valid row and one malformed row (missing cedula)
+    const csvContent = `nombre,cedula,rol,email
+Ana,111,Directivo,ana@co.com
+Juan,,Mando Medio,juan@co.com`;
+
+    const file = makeMockFile(csvContent, 'errors.csv');
+    const mockFormData = {
+      get: vi.fn().mockReturnValue(file),
+    };
+
+    const result = await actions.uploadCsv({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(mockFormData) } as unknown as Request,
+    } as Parameters<typeof actions['uploadCsv']>[0]);
+
+    const results = (result as { results: Array<{ row: number; kind: string; reason?: string }> }).results;
+    expect(results).toHaveLength(2);
+    expect(results.find((r) => r.row === 1)?.kind).toBe('created');
+    expect(results.find((r) => r.row === 2)?.kind).toBe('skipped');
+    expect(results.find((r) => r.row === 2)?.reason).toBe('parse_error');
   });
 });

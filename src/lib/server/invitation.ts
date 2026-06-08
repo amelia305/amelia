@@ -16,6 +16,8 @@ export interface OrchestrationParams {
   resend: ResendLike;
   from: string;
   baseUrl: string;
+  /** Pre-fetched company name. When provided, skips the internal Firestore point-read. */
+  companyName?: string;
 }
 
 export interface OrchestrationResult {
@@ -69,8 +71,12 @@ export async function orchestrateInvitation(params: OrchestrationParams): Promis
     return { ok: false, email: employeeEmail };
   }
 
-  const companyDoc = await db.collection('companies').doc(companyId).get();
-  const companyName = z.string().catch('').parse(companyDoc.data()?.['name']);
+  const companyName =
+    params.companyName !== undefined
+      ? params.companyName
+      : z.string().catch('').parse(
+          (await db.collection('companies').doc(companyId).get()).data()?.['name']
+        );
 
   const testUrl = `${baseUrl}/test/${tokenResolution.value}`;
 
