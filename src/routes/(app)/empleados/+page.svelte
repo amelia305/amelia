@@ -4,6 +4,7 @@
   import { z } from 'zod';
   import type { PageData, ActionData } from './$types';
   import type { Role, CsvIngestResult } from '$lib/types';
+  import type { EmployeeRow } from '$lib/server/employees';
   import SkeletonRow from '$lib/components/SkeletonRow.svelte';
 
   const InvitationResultSchema = z.object({
@@ -20,6 +21,15 @@
           row: z.number(),
         }),
       ])
+    ),
+  });
+
+  const BulkResendResultSchema = z.object({
+    outcomes: z.array(
+      z.object({
+        employeeId: z.string(),
+        outcome: z.enum(['sent', 'failed', 'ineligible']),
+      })
     ),
   });
 
@@ -45,12 +55,16 @@
 
   let showForm = $state(false);
   let submitting = $state(false);
-  let resendingEmployee = $state<string | null>(null);
   let invitationToast = $state<{ ok: boolean; email: string } | null>(null);
 
   let showCsvPanel = $state(false);
   let csvResults = $state<CsvIngestResult[] | null>(null);
   let csvSubmitting = $state(false);
+
+  // Bulk resend state
+  let selectedIds = $state(new Set<string>());
+  let bulkSubmitting = $state(false);
+  let bulkOutcomes = $state<Array<{ employeeId: string; outcome: 'sent' | 'failed' | 'ineligible' }> | null>(null);
 
   const invitationMessage = $derived(
     invitationToast
@@ -59,6 +73,30 @@
         : 'Empleado creado, pero el correo no se pudo enviar — usá Reenviar.'
       : null
   );
+
+  // Eligibility predicate: must not be archived, must not have completed assessment,
+  // must not have been excluded. Matches the server-side gate in bulkResendInvitations.
+  function isEligible(emp: EmployeeRow): boolean {
+    return !emp.archived && !emp.latestAssessmentId && !emp.latestExcludedReason;
+  }
+
+  function toggleRow(id: string): void {
+    if (selectedIds.has(id)) {
+      selectedIds = new Set([...selectedIds].filter((x) => x !== id));
+    } else {
+      selectedIds = new Set([...selectedIds, id]);
+    }
+  }
+
+  function toggleAll(employees: EmployeeRow[]): void {
+    const eligible = employees.filter(isEligible).map((e) => e.id);
+    const allSelected = eligible.every((id) => selectedIds.has(id));
+    if (allSelected) {
+      selectedIds = new Set([...selectedIds].filter((id) => !eligible.includes(id)));
+    } else {
+      selectedIds = new Set([...selectedIds, ...eligible]);
+    }
+  }
 </script>
 
 <svelte:head>
@@ -411,6 +449,7 @@
         <table class="w-full text-sm text-left">
           <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
             <tr>
+              <th class="px-4 py-3 w-10"></th>
               <th class="px-4 py-3 font-semibold">Nombre</th>
               <th class="px-4 py-3 font-semibold">Correo</th>
               <th class="px-4 py-3 font-semibold">Rol</th>
@@ -421,7 +460,7 @@
           <tbody>
             {#each [1, 2, 3, 4, 5] as i (i)}
               <tr class="border-t border-slate-100">
-                <SkeletonRow cols={5} />
+                <SkeletonRow cols={6} />
               </tr>
             {/each}
           </tbody>
@@ -434,11 +473,67 @@
         <p class="text-slate-500 text-sm">No hay empleados registrados. Agregue el primero.</p>
       </div>
     {:else}
+      {@const eligibleIds = employees.filter(isEligible).map((e) => e.id)}
+      {@const allEligibleSelected = eligibleIds.length > 0 && eligibleIds.every((id) => selectedIds.has(id))}
+
+      <!-- Bulk resend toolbar -->
+      <div class="flex items-center gap-3">
+        <form
+          method="POST"
+          action="?/bulkResend"
+          use:enhance={() => {
+            bulkSubmitting = true;
+            bulkOutcomes = null;
+            return async ({ result }) => {
+              bulkSubmitting = false;
+              if (result.type === 'success') {
+                const parsed = BulkResendResultSchema.safeParse(result.data);
+                if (parsed.success) {
+                  bulkOutcomes = parsed.data.outcomes;
+                }
+                selectedIds = new Set();
+                await invalidate('app:employees');
+              }
+            };
+          }}
+        >
+          {#each [...selectedIds] as id (id)}
+            <input type="hidden" name="employeeIds" value={id} />
+          {/each}
+          <button
+            type="submit"
+            disabled={selectedIds.size === 0 || bulkSubmitting}
+            tabindex="0"
+            aria-label="Reenviar invitación a los empleados seleccionados"
+            class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#003366] text-white
+                   text-sm font-semibold hover:bg-[#002244] disabled:opacity-40 disabled:cursor-not-allowed
+                   focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#003366] transition-colors"
+          >
+            {bulkSubmitting
+              ? 'Enviando…'
+              : selectedIds.size > 0
+                ? `Reenviar invitación (${selectedIds.size})`
+                : 'Reenviar invitación'}
+          </button>
+        </form>
+      </div>
+
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
         <div class="overflow-x-auto">
           <table class="w-full text-sm text-left">
             <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
               <tr>
+                <th class="px-4 py-3 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allEligibleSelected}
+                    indeterminate={selectedIds.size > 0 && !allEligibleSelected}
+                    onchange={() => toggleAll(employees)}
+                    aria-label="Seleccionar todos los elegibles"
+                    tabindex="0"
+                    class="rounded border-slate-300 text-[#003366] focus:ring-[#003366]"
+                  />
+                </th>
                 <th class="px-4 py-3 font-semibold">Nombre</th>
                 <th class="px-4 py-3 font-semibold">Correo</th>
                 <th class="px-4 py-3 font-semibold">Rol</th>
@@ -450,6 +545,18 @@
               {#each employees as emp (emp.id)}
                 <tr class="border-t border-slate-100 hover:bg-slate-50 transition-colors
                            {emp.archived ? 'opacity-50' : ''}">
+                  <td class="px-4 py-3">
+                    {#if isEligible(emp)}
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(emp.id)}
+                        onchange={() => toggleRow(emp.id)}
+                        aria-label="Seleccionar {emp.name}"
+                        tabindex="0"
+                        class="rounded border-slate-300 text-[#003366] focus:ring-[#003366]"
+                      />
+                    {/if}
+                  </td>
                   <td class="px-4 py-3 font-medium text-slate-800">
                     <a
                       href="/empleados/{emp.id}"
@@ -482,38 +589,6 @@
                     >
                       Gestionar
                     </a>
-                    {#if !emp.archived && !emp.latestAssessmentId}
-                      <form
-                        method="POST"
-                        action="/empleados/{emp.id}?/resendInvitation"
-                        use:enhance={() => {
-                          resendingEmployee = emp.id;
-                          return async ({ result, update }) => {
-                            resendingEmployee = null;
-                            if (result.type === 'success') {
-                              const parsed = InvitationResultSchema.safeParse(result.data);
-                              if (parsed.success) {
-                                invitationToast = parsed.data.invitation;
-                              }
-                              await invalidate('app:employees');
-                            } else {
-                              await update();
-                            }
-                          };
-                        }}
-                      >
-                        <button
-                          type="submit"
-                          disabled={resendingEmployee === emp.id}
-                          class="text-xs text-[#003366] hover:underline focus:outline-none disabled:opacity-50"
-                          aria-label="Reenviar invitación a {emp.name}"
-                          tabindex="0"
-                          onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') (e.target as HTMLButtonElement).form?.requestSubmit(); }}
-                        >
-                          {resendingEmployee === emp.id ? 'Enviando…' : 'Reenviar'}
-                        </button>
-                      </form>
-                    {/if}
                     {#if !emp.archived}
                       <form
                         method="POST"
@@ -551,6 +626,80 @@
           </table>
         </div>
       </div>
+
+      <!-- Bulk resend outcome ribbon -->
+      {#if bulkOutcomes !== null}
+        {@const sentOutcomes = bulkOutcomes.filter((o) => o.outcome === 'sent')}
+        {@const failedOutcomes = bulkOutcomes.filter((o) => o.outcome === 'failed')}
+        {@const ineligibleOutcomes = bulkOutcomes.filter((o) => o.outcome === 'ineligible')}
+        <div
+          role="status"
+          aria-live="polite"
+          class="rounded-xl border border-slate-200 bg-white shadow-sm p-4 space-y-3"
+        >
+          <div class="flex items-center justify-between">
+            <p class="text-sm font-semibold text-slate-800">Resultado del reenvío masivo</p>
+            <button
+              type="button"
+              onclick={() => (bulkOutcomes = null)}
+              onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') bulkOutcomes = null; }}
+              tabindex="0"
+              aria-label="Cerrar resultado"
+              class="text-slate-400 hover:text-slate-600 focus:outline-none"
+            >
+              ✕
+            </button>
+          </div>
+
+          {#if sentOutcomes.length > 0}
+            <div>
+              <p class="text-xs font-semibold uppercase text-green-700 mb-1">
+                Enviados ({sentOutcomes.length})
+              </p>
+              <div class="flex flex-wrap gap-1">
+                {#each sentOutcomes as o (o.employeeId)}
+                  {@const emp = employees.find((e) => e.id === o.employeeId)}
+                  <span class="inline-block text-xs bg-green-50 text-green-800 border border-green-200 px-2 py-0.5 rounded">
+                    {emp?.name ?? o.employeeId}
+                  </span>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if failedOutcomes.length > 0}
+            <div>
+              <p class="text-xs font-semibold uppercase text-amber-700 mb-1">
+                Fallidos ({failedOutcomes.length})
+              </p>
+              <div class="flex flex-wrap gap-1">
+                {#each failedOutcomes as o (o.employeeId)}
+                  {@const emp = employees.find((e) => e.id === o.employeeId)}
+                  <span class="inline-block text-xs bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded">
+                    {emp?.name ?? o.employeeId}
+                  </span>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if ineligibleOutcomes.length > 0}
+            <div>
+              <p class="text-xs font-semibold uppercase text-slate-500 mb-1">
+                No elegibles ({ineligibleOutcomes.length})
+              </p>
+              <div class="flex flex-wrap gap-1">
+                {#each ineligibleOutcomes as o (o.employeeId)}
+                  {@const emp = employees.find((e) => e.id === o.employeeId)}
+                  <span class="inline-block text-xs bg-slate-50 text-slate-600 border border-slate-200 px-2 py-0.5 rounded">
+                    {emp?.name ?? o.employeeId}
+                  </span>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        </div>
+      {/if}
     {/if}
 
     <!-- Show archived toggle -->

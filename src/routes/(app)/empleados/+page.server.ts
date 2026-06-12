@@ -7,6 +7,8 @@ import {
   createEmployee,
   archiveEmployee,
   bulkCreateEmployeesFromCsv,
+  bulkResendInvitations,
+  type BulkResendOutcome,
 } from '$lib/server/employees';
 import { orchestrateInvitation } from '$lib/server/invitation';
 import { parseEmployeeCsv } from '$lib/server/csv';
@@ -53,6 +55,10 @@ const CreateEmployeeSchema = z.object({
 
 const ArchiveEmployeeSchema = z.object({
   employeeId: z.string().min(1),
+});
+
+const BulkResendSchema = z.object({
+  employeeIds: z.array(z.string().min(1)).min(1, 'Seleccioná al menos un empleado'),
 });
 
 // ─── Actions ──────────────────────────────────────────────────────────────────
@@ -171,6 +177,37 @@ export const actions: Actions = {
     );
 
     return { results };
+  },
+
+  bulkResend: async ({ request, locals }) => {
+    const user = locals.user;
+    if (!user || user.role !== 'adminEmpresa') {
+      return fail(403, { error: 'Acceso denegado' });
+    }
+
+    const companyId = (user.companyIds ?? [])[0];
+    if (!companyId) {
+      return fail(400, { error: 'Sin empresa asignada' });
+    }
+
+    const formData = await request.formData();
+    const parsed = BulkResendSchema.safeParse({ employeeIds: formData.getAll('employeeIds') });
+    if (!parsed.success) {
+      return fail(422, { error: parsed.error.flatten().fieldErrors.employeeIds?.[0] ?? 'IDs inválidos' });
+    }
+
+    // Pre-fetch company name once so orchestrateInvitation skips per-employee point-reads.
+    const companyDoc = await adminDb.collection('companies').doc(companyId).get();
+    const companyName = z.string().catch('').parse(companyDoc.data()?.['name']);
+
+    const outcomes: BulkResendOutcome[] = await bulkResendInvitations(
+      { db: adminDb, resend: new Resend(RESEND_API_KEY), from: EMAIL_FROM, baseUrl: PUBLIC_BASE_URL, companyName },
+      companyId,
+      user.uid,
+      parsed.data.employeeIds
+    );
+
+    return { outcomes };
   },
 
   archiveEmployee: async ({ request, locals }) => {

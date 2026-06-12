@@ -12,11 +12,12 @@ vi.mock('$lib/server/firebase', () => ({
 }));
 
 // ─── Mock employees module ────────────────────────────────────────────────────
-const { mockListEmployeesForCompany, mockCreateEmployee, mockArchiveEmployee, mockBulkCreateFromCsv } = vi.hoisted(() => ({
+const { mockListEmployeesForCompany, mockCreateEmployee, mockArchiveEmployee, mockBulkCreateFromCsv, mockBulkResendInvitations } = vi.hoisted(() => ({
   mockListEmployeesForCompany: vi.fn(),
   mockCreateEmployee: vi.fn(),
   mockArchiveEmployee: vi.fn(),
   mockBulkCreateFromCsv: vi.fn(),
+  mockBulkResendInvitations: vi.fn(),
 }));
 
 vi.mock('$lib/server/employees', () => ({
@@ -24,6 +25,7 @@ vi.mock('$lib/server/employees', () => ({
   createEmployee: mockCreateEmployee,
   archiveEmployee: mockArchiveEmployee,
   bulkCreateEmployeesFromCsv: mockBulkCreateFromCsv,
+  bulkResendInvitations: mockBulkResendInvitations,
 }));
 
 // ─── Mock tokens module ───────────────────────────────────────────────────────
@@ -867,5 +869,99 @@ Juan,,Mando Medio,juan@co.com`;
     expect(results.find((r) => r.row === 1)?.kind).toBe('created');
     expect(results.find((r) => r.row === 2)?.kind).toBe('skipped');
     expect(results.find((r) => r.row === 2)?.reason).toBe('parse_error');
+  });
+});
+
+// ─── bulkResend action ────────────────────────────────────────────────────────
+
+describe('bulkResend action', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAdminDb.collection = vi.fn();
+  });
+
+  it('missing employeeIds field → fail(422)', async () => {
+    const formData = new FormData();
+    // No employeeIds appended
+
+    const result = await actions.bulkResend({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(formData) } as unknown as Request,
+    } as Parameters<typeof actions['bulkResend']>[0]);
+
+    expect((result as { status: number }).status).toBe(422);
+    expect(mockBulkResendInvitations).not.toHaveBeenCalled();
+  });
+
+  it('employeeIds is empty array → fail(422)', async () => {
+    const formData = new FormData();
+    // Append nothing or empty array
+
+    const result = await actions.bulkResend({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(formData) } as unknown as Request,
+    } as Parameters<typeof actions['bulkResend']>[0]);
+
+    expect((result as { status: number }).status).toBe(422);
+    expect(mockBulkResendInvitations).not.toHaveBeenCalled();
+  });
+
+  it('valid IDs, mocked bulkResendInvitations returns mixed outcomes → action returns { outcomes }', async () => {
+    mockBulkResendInvitations.mockResolvedValue([
+      { employeeId: 'emp-1', outcome: 'sent' },
+      { employeeId: 'emp-2', outcome: 'failed' },
+      { employeeId: 'emp-3', outcome: 'ineligible' },
+    ]);
+
+    const mockCompanyDoc = {
+      data: () => ({ name: 'Test Company' }),
+    };
+    const mockCompaniesCollection = {
+      doc: vi.fn(() => ({
+        get: vi.fn().mockResolvedValue(mockCompanyDoc),
+      })),
+    };
+    mockAdminDb.collection.mockReturnValue(mockCompaniesCollection);
+
+    const formData = new FormData();
+    formData.append('employeeIds', 'emp-1');
+    formData.append('employeeIds', 'emp-2');
+    formData.append('employeeIds', 'emp-3');
+
+    const result = await actions.bulkResend({
+      locals: makeAdminLocals(['cmp-1']),
+      request: { formData: () => Promise.resolve(formData) } as unknown as Request,
+    } as Parameters<typeof actions['bulkResend']>[0]);
+
+    expect((result as { outcomes: unknown[] }).outcomes).toEqual([
+      { employeeId: 'emp-1', outcome: 'sent' },
+      { employeeId: 'emp-2', outcome: 'failed' },
+      { employeeId: 'emp-3', outcome: 'ineligible' },
+    ]);
+    expect(mockBulkResendInvitations).toHaveBeenCalledTimes(1);
+    expect(mockBulkResendInvitations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        companyName: 'Test Company',
+      }),
+      'cmp-1',
+      'u1',
+      ['emp-1', 'emp-2', 'emp-3']
+    );
+  });
+
+  it('non-adminEmpresa user → fail(403)', async () => {
+    const formData = new FormData();
+    formData.append('employeeIds', 'emp-1');
+
+    const socioLocals: { user: LocalsUser } = {
+      user: { uid: 'p1', email: 'p@b.com', role: 'socio', companyIds: [] },
+    };
+    const result = await actions.bulkResend({
+      locals: socioLocals,
+      request: { formData: () => Promise.resolve(formData) } as unknown as Request,
+    } as Parameters<typeof actions['bulkResend']>[0]);
+
+    expect((result as { status: number }).status).toBe(403);
+    expect(mockBulkResendInvitations).not.toHaveBeenCalled();
   });
 });

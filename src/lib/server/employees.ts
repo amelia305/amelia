@@ -305,6 +305,85 @@ export async function bulkCreateEmployeesFromCsv(
   return results;
 }
 
+// ─── Bulk resend invitations ──────────────────────────────────────────────────
+
+export type BulkResendOutcome = {
+  employeeId: string;
+  outcome: 'sent' | 'failed' | 'ineligible';
+};
+
+/**
+ * For each submitted employeeId:
+ *   1. Read the employee doc scoped to `companies/{companyId}/employees/{id}`.
+ *   2. Mark ineligible if doc missing, parse fails, latestAssessmentId is set,
+ *      or latestExcludedReason is set (denorm fields — no assessment reads).
+ *   3. Call orchestrateInvitation for eligible employees, passing activeToken
+ *      so resolveTokenValue can reuse pending/inProgress tokens.
+ *   4. Map ok → 'sent', !ok → 'failed'.
+ *
+ * Sequential loop (no fan-out) to respect Resend rate limits, matching
+ * the pattern used by bulkCreateEmployeesFromCsv.
+ */
+export async function bulkResendInvitations(
+  deps: {
+    db: Firestore;
+    resend: ResendLike;
+    from: string;
+    baseUrl: string;
+    companyName?: string;
+  },
+  companyId: string,
+  actorUid: string,
+  employeeIds: string[]
+): Promise<BulkResendOutcome[]> {
+  const results: BulkResendOutcome[] = [];
+
+  for (const employeeId of employeeIds) {
+    const snap = await deps.db
+      .collection('companies')
+      .doc(companyId)
+      .collection('employees')
+      .doc(employeeId)
+      .get();
+
+    if (!snap.exists) {
+      results.push({ employeeId, outcome: 'ineligible' });
+      continue;
+    }
+
+    const parsed = EmployeeDocSchema.safeParse(snap.data());
+    if (!parsed.success) {
+      results.push({ employeeId, outcome: 'ineligible' });
+      continue;
+    }
+
+    const { latestAssessmentId, latestExcludedReason, archived } = parsed.data;
+
+    if (latestAssessmentId || latestExcludedReason || (archived ?? false)) {
+      results.push({ employeeId, outcome: 'ineligible' });
+      continue;
+    }
+
+    const orchestration = await orchestrateInvitation({
+      db: deps.db,
+      companyId,
+      employeeId,
+      employeeName: parsed.data.name,
+      employeeEmail: parsed.data.email,
+      actorUid,
+      activeToken: parsed.data.activeToken,
+      resend: deps.resend,
+      from: deps.from,
+      baseUrl: deps.baseUrl,
+      companyName: deps.companyName,
+    });
+
+    results.push({ employeeId, outcome: orchestration.ok ? 'sent' : 'failed' });
+  }
+
+  return results;
+}
+
 // ─── Archive (soft delete) ────────────────────────────────────────────────────
 
 /**
