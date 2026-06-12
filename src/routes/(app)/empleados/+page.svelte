@@ -1,6 +1,7 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import { invalidate } from '$app/navigation';
+  import { page } from '$app/state';
   import { z } from 'zod';
   import type { PageData, ActionData } from './$types';
   import type { Role, CsvIngestResult } from '$lib/types';
@@ -74,10 +75,57 @@
       : null
   );
 
+  const showArchived = $derived(page.url.searchParams.get('showArchived') === '1');
+  const archivedToggleHref = $derived(showArchived ? '/empleados' : '/empleados?showArchived=1');
+  const archivedToggleLabel = $derived(showArchived ? 'Ocultar archivados' : 'Mostrar archivados');
+
   // Eligibility predicate: must not be archived, must not have completed assessment,
   // must not have been excluded. Matches the server-side gate in bulkResendInvitations.
   function isEligible(emp: EmployeeRow): boolean {
     return !emp.archived && !emp.latestAssessmentId && !emp.latestExcludedReason;
+  }
+
+  interface EmployeeStatus {
+    label: string;
+    pill: string | null;
+    token: string | null;
+    ineligibleReason: string | null;
+  }
+
+  function statusFor(emp: EmployeeRow): EmployeeStatus {
+    if (emp.archived) {
+      return {
+        label: 'Archivado',
+        pill: 'bg-slate-100 text-slate-500 border-slate-200',
+        token: null,
+        ineligibleReason: 'No elegible: archivado',
+      };
+    }
+    if (emp.latestAssessmentId) {
+      return {
+        label: 'Completado',
+        pill: 'bg-green-50 text-green-700 border-green-200',
+        token: null,
+        ineligibleReason: 'No elegible: ya completó la evaluación',
+      };
+    }
+    if (emp.latestExcludedReason) {
+      return {
+        label: 'Excluido',
+        pill: 'bg-slate-100 text-slate-500 border-slate-200',
+        token: null,
+        ineligibleReason: 'No elegible: excluido de la evaluación',
+      };
+    }
+    if (emp.activeToken) {
+      return {
+        label: 'Pendiente',
+        pill: 'bg-slate-50 text-slate-600 border-slate-200',
+        token: emp.activeToken,
+        ineligibleReason: null,
+      };
+    }
+    return { label: 'Sin token', pill: null, token: null, ineligibleReason: null };
   }
 
   function toggleRow(id: string): void {
@@ -453,7 +501,7 @@
               <th class="px-4 py-3 font-semibold">Nombre</th>
               <th class="px-4 py-3 font-semibold">Correo</th>
               <th class="px-4 py-3 font-semibold">Rol</th>
-              <th class="px-4 py-3 font-semibold">Token activo</th>
+              <th class="px-4 py-3 font-semibold">Estado</th>
               <th class="px-4 py-3 font-semibold sr-only">Acciones</th>
             </tr>
           </thead>
@@ -469,56 +517,89 @@
     </div>
   {:then employees}
     {#if employees.length === 0}
-      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-12 text-center">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-12 text-center space-y-2">
         <p class="text-slate-500 text-sm">No hay empleados registrados. Agregue el primero.</p>
+        <a
+          href={archivedToggleHref}
+          class="inline-block text-xs text-slate-400 hover:text-slate-600 hover:underline"
+        >
+          {archivedToggleLabel}
+        </a>
       </div>
     {:else}
       {@const eligibleIds = employees.filter(isEligible).map((e) => e.id)}
       {@const allEligibleSelected = eligibleIds.length > 0 && eligibleIds.every((id) => selectedIds.has(id))}
 
-      <!-- Bulk resend toolbar -->
-      <div class="flex items-center gap-3">
-        <form
-          method="POST"
-          action="?/bulkResend"
-          use:enhance={() => {
-            bulkSubmitting = true;
-            bulkOutcomes = null;
-            return async ({ result }) => {
-              bulkSubmitting = false;
-              if (result.type === 'success') {
-                const parsed = BulkResendResultSchema.safeParse(result.data);
-                if (parsed.success) {
-                  bulkOutcomes = parsed.data.outcomes;
-                }
-                selectedIds = new Set();
-                await invalidate('app:employees');
-              }
-            };
-          }}
-        >
-          {#each [...selectedIds] as id (id)}
-            <input type="hidden" name="employeeIds" value={id} />
-          {/each}
-          <button
-            type="submit"
-            disabled={selectedIds.size === 0 || bulkSubmitting}
-            tabindex="0"
-            aria-label="Reenviar invitación a los empleados seleccionados"
-            class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#003366] text-white
-                   text-sm font-semibold hover:bg-[#002244] disabled:opacity-40 disabled:cursor-not-allowed
-                   focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#003366] transition-colors"
-          >
-            {bulkSubmitting
-              ? 'Enviando…'
-              : selectedIds.size > 0
-                ? `Reenviar invitación (${selectedIds.size})`
-                : 'Reenviar invitación'}
-          </button>
-        </form>
-      </div>
-
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+        <!-- Table toolbar: count + archived toggle, or selection actions -->
+        <div
+          class="flex items-center justify-between gap-4 px-4 py-2.5 border-b border-slate-200
+                 {selectedIds.size > 0 ? 'bg-[#003366]/[0.04]' : ''}"
+        >
+          {#if selectedIds.size > 0}
+            <div class="flex items-center gap-3">
+              <p class="text-sm font-medium text-[#003366]">
+                {selectedIds.size} {selectedIds.size === 1 ? 'seleccionado' : 'seleccionados'}
+              </p>
+              <button
+                type="button"
+                onclick={() => (selectedIds = new Set())}
+                onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') selectedIds = new Set(); }}
+                tabindex="0"
+                aria-label="Cancelar selección"
+                class="text-xs font-medium text-slate-500 px-2 py-1 rounded-md hover:bg-slate-100
+                       hover:text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#003366] transition-colors"
+              >
+                Cancelar
+              </button>
+            </div>
+            <form
+              method="POST"
+              action="?/bulkResend"
+              use:enhance={() => {
+                bulkSubmitting = true;
+                bulkOutcomes = null;
+                return async ({ result }) => {
+                  bulkSubmitting = false;
+                  if (result.type === 'success') {
+                    const parsed = BulkResendResultSchema.safeParse(result.data);
+                    if (parsed.success) {
+                      bulkOutcomes = parsed.data.outcomes;
+                    }
+                    selectedIds = new Set();
+                    await invalidate('app:employees');
+                  }
+                };
+              }}
+            >
+              {#each [...selectedIds] as id (id)}
+                <input type="hidden" name="employeeIds" value={id} />
+              {/each}
+              <button
+                type="submit"
+                disabled={bulkSubmitting}
+                tabindex="0"
+                aria-label="Reenviar invitación a los empleados seleccionados"
+                class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#003366] text-white
+                       text-sm font-semibold hover:bg-[#002244] disabled:opacity-40 disabled:cursor-not-allowed
+                       focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#003366] transition-colors"
+              >
+                {bulkSubmitting ? 'Enviando…' : `Reenviar invitación (${selectedIds.size})`}
+              </button>
+            </form>
+          {:else}
+            <p class="text-sm text-slate-500">
+              {employees.length} {employees.length === 1 ? 'empleado' : 'empleados'}
+            </p>
+            <a
+              href={archivedToggleHref}
+              class="text-xs text-slate-500 hover:text-slate-700 hover:underline focus:outline-none
+                     focus:ring-2 focus:ring-[#003366] rounded"
+            >
+              {archivedToggleLabel}
+            </a>
+          {/if}
+        </div>
         <div class="overflow-x-auto">
           <table class="w-full text-sm text-left">
             <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
@@ -531,18 +612,19 @@
                     onchange={() => toggleAll(employees)}
                     aria-label="Seleccionar todos los elegibles"
                     tabindex="0"
-                    class="rounded border-slate-300 text-[#003366] focus:ring-[#003366]"
+                    class="size-4 accent-[#003366] cursor-pointer align-middle"
                   />
                 </th>
                 <th class="px-4 py-3 font-semibold">Nombre</th>
                 <th class="px-4 py-3 font-semibold">Correo</th>
                 <th class="px-4 py-3 font-semibold">Rol</th>
-                <th class="px-4 py-3 font-semibold">Token activo</th>
+                <th class="px-4 py-3 font-semibold">Estado</th>
                 <th class="px-4 py-3 font-semibold sr-only">Acciones</th>
               </tr>
             </thead>
             <tbody>
               {#each employees as emp (emp.id)}
+                {@const status = statusFor(emp)}
                 <tr class="border-t border-slate-100 hover:bg-slate-50 transition-colors
                            {emp.archived ? 'opacity-50' : ''}">
                   <td class="px-4 py-3">
@@ -553,7 +635,15 @@
                         onchange={() => toggleRow(emp.id)}
                         aria-label="Seleccionar {emp.name}"
                         tabindex="0"
-                        class="rounded border-slate-300 text-[#003366] focus:ring-[#003366]"
+                        class="size-4 accent-[#003366] cursor-pointer align-middle"
+                      />
+                    {:else}
+                      <input
+                        type="checkbox"
+                        disabled
+                        title={status.ineligibleReason}
+                        aria-label="{emp.name}: {status.ineligibleReason}"
+                        class="size-4 accent-[#003366] opacity-40 cursor-not-allowed align-middle"
                       />
                     {/if}
                   </td>
@@ -565,60 +655,70 @@
                     >
                       {emp.name}
                     </a>
-                    {#if emp.archived}
-                      <span class="ml-2 text-xs text-slate-400 font-normal">(archivado)</span>
-                    {/if}
                   </td>
                   <td class="px-4 py-3 text-slate-500">{emp.email}</td>
                   <td class="px-4 py-3 text-slate-600">{ROLE_LABELS[emp.role]}</td>
                   <td class="px-4 py-3">
-                    {#if emp.activeToken}
-                      <span class="inline-block text-xs font-semibold bg-amber-50 text-amber-700
-                                   border border-amber-200 px-2 py-0.5 rounded font-mono">
-                        {emp.activeToken.slice(0, 8)}…
-                      </span>
-                    {:else}
-                      <span class="text-slate-300 text-xs">—</span>
-                    {/if}
+                    <div class="flex items-center gap-2">
+                      {#if status.pill !== null}
+                        <span class="inline-block text-xs font-medium border px-2 py-0.5 rounded-full {status.pill}">
+                          {status.label}
+                        </span>
+                      {:else}
+                        <span class="text-slate-400 text-xs">{status.label}</span>
+                      {/if}
+                      {#if status.token !== null}
+                        <span class="inline-block text-xs bg-slate-100 text-slate-600
+                                     border border-slate-200 px-2 py-0.5 rounded font-mono">
+                          {status.token.slice(0, 8)}…
+                        </span>
+                      {/if}
+                    </div>
                   </td>
-                  <td class="px-4 py-3 flex items-center gap-2">
-                    <a
-                      href="/empleados/{emp.id}"
-                      class="text-xs text-[#003366] hover:underline"
-                      aria-label="Gestionar tokens de {emp.name}"
-                    >
-                      Gestionar
-                    </a>
-                    {#if !emp.archived}
-                      <form
-                        method="POST"
-                        action="?/archiveEmployee"
-                        use:enhance={() => async ({ result, update }) => {
-                          if (result.type === 'success') await invalidate('app:employees');
-                          else await update();
-                        }}
+                  <td class="px-4 py-3 text-right">
+                    <div class="flex items-center justify-end gap-1">
+                      <a
+                        href="/empleados/{emp.id}"
+                        class="text-xs font-medium text-[#003366] px-2 py-1 rounded-md
+                               hover:bg-slate-100 focus:outline-none focus:ring-2
+                               focus:ring-[#003366] transition-colors"
+                        aria-label="Gestionar tokens de {emp.name}"
                       >
-                        <input type="hidden" name="employeeId" value={emp.id} />
-                        <button
-                          type="submit"
-                          class="text-xs text-red-500 hover:underline focus:outline-none"
-                          aria-label="Archivar {emp.name}"
-                          onclick={(e) => {
-                            if (!confirm(`¿Archivar a ${emp.name}? Esta acción puede deshacerse contactando al soporte.`)) {
-                              e.preventDefault();
-                            }
+                        Gestionar
+                      </a>
+                      {#if !emp.archived}
+                        <form
+                          method="POST"
+                          action="?/archiveEmployee"
+                          use:enhance={() => async ({ result, update }) => {
+                            if (result.type === 'success') await invalidate('app:employees');
+                            else await update();
                           }}
-                          onkeydown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              if (!confirm(`¿Archivar a ${emp.name}?`)) e.preventDefault();
-                            }
-                          }}
-                          tabindex="0"
                         >
-                          Archivar
-                        </button>
-                      </form>
-                    {/if}
+                          <input type="hidden" name="employeeId" value={emp.id} />
+                          <button
+                            type="submit"
+                            class="text-xs font-medium text-red-600 px-2 py-1 rounded-md
+                                   hover:bg-red-50 focus:outline-none focus:ring-2
+                                   focus:ring-red-500 transition-colors"
+                            aria-label="Archivar {emp.name}"
+                            onclick={(e) => {
+                              if (!confirm(`¿Archivar a ${emp.name}? Esta acción puede deshacerse contactando al soporte.`)) {
+                                e.preventDefault();
+                              }
+                            }}
+                            onkeydown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                if (!confirm(`¿Archivar a ${emp.name}?`)) e.preventDefault();
+                              }
+                            }}
+                            tabindex="0"
+                          >
+                            Archivar
+                          </button>
+                        </form>
+                      {/if}
+                    </div>
                   </td>
                 </tr>
               {/each}
@@ -701,18 +801,6 @@
         </div>
       {/if}
     {/if}
-
-    <!-- Show archived toggle -->
-    <div class="text-right">
-      <a
-        href={employees.some((e) => e.archived) || new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').get('showArchived') === '1'
-          ? '/empleados'
-          : '/empleados?showArchived=1'}
-        class="text-xs text-slate-400 hover:text-slate-600 hover:underline"
-      >
-        Mostrar / ocultar archivados
-      </a>
-    </div>
   {:catch}
     <p class="text-red-600 text-sm">Error al cargar empleados. Recargue la página.</p>
   {/await}
