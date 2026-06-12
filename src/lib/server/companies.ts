@@ -19,6 +19,7 @@ export interface CompanyWithId {
   companyAdminUid: string;
   partnerUid: string;
   stats?: Omit<CompanyStats, 'updatedAt'>;
+  counters?: { tokensCreated: number; employeesActive: number; employeesCompleted: number };
 }
 
 export interface AssessmentSummary {
@@ -38,6 +39,19 @@ export interface CompanyDashboard {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+export const PartnerAssessmentRowSchema = AssessmentSchema.pick({
+  role: true,
+  isme: true,
+  scoresByPillar: true,
+  completedAt: true,
+  excludedFromStats: true,
+  excludedReason: true,
+});
+
+export type PartnerAssessmentRow = z.infer<typeof PartnerAssessmentRowSchema>;
+
+export type PillarAverages = Record<'p1' | 'p2' | 'p3' | 'p4' | 'p5' | 'p6', number | null>;
 
 export const AssessmentRowSchema = AssessmentSchema.pick({
   employeeId: true,
@@ -210,6 +224,89 @@ export async function buildCompanyDashboard(
   ).length;
   const stats = company.stats ?? recomputeCompanyStats([]);
   return { company, stats, recentAssessments, excludedCount };
+}
+
+// ─── Partner company detail ───────────────────────────────────────────────────
+
+/**
+ * Fetch a single company by ID, returning it only when `partnerUid` matches
+ * the caller. Both "not found" and "wrong owner" return null (no existence oracle).
+ */
+export async function getCompanyForPartner(
+  db: Firestore,
+  companyId: string,
+  partnerUid: string
+): Promise<CompanyWithId | null> {
+  const snap = await db.collection('companies').doc(companyId).get();
+  if (!snap.exists) return null;
+
+  const parsed = CompanySchema.safeParse(snap.data());
+  if (!parsed.success) return null;
+  if (parsed.data.partnerUid !== partnerUid) return null;
+
+  const s = parsed.data.stats;
+  const countersResult = parsed.data.counters
+    ? CompanyCountersSchema.safeParse(parsed.data.counters)
+    : null;
+  const c = countersResult?.success ? countersResult.data : undefined;
+
+  return {
+    id: snap.id,
+    name: parsed.data.name,
+    companyAdminUid: parsed.data.companyAdminUid,
+    partnerUid: parsed.data.partnerUid,
+    stats: s ? { weightedIsme: s.weightedIsme, byRole: s.byRole } : undefined,
+    counters: c
+      ? {
+          tokensCreated: c.tokensCreated,
+          employeesActive: c.employeesActive,
+          employeesCompleted: c.employeesCompleted,
+        }
+      : undefined,
+  };
+}
+
+/**
+ * Fetch all assessments for a company in descending completedAt order,
+ * returning only anonymous fields (no employeeId / PII). Docs that fail
+ * schema validation are silently skipped.
+ */
+export async function listAnonymousAssessmentsForCompany(
+  db: Firestore,
+  companyId: string
+): Promise<PartnerAssessmentRow[]> {
+  const snap = await db
+    .collection('companies')
+    .doc(companyId)
+    .collection('assessments')
+    .orderBy('completedAt', 'desc')
+    .get();
+
+  const result: PartnerAssessmentRow[] = [];
+  for (const doc of snap.docs) {
+    const parsed = PartnerAssessmentRowSchema.safeParse(doc.data());
+    if (!parsed.success) continue;
+    result.push(parsed.data);
+  }
+  return result;
+}
+
+/**
+ * Pure function: compute per-pillar averages across non-excluded rows.
+ * Returns null for any pillar with zero contributing rows.
+ */
+export function computePillarAverages(rows: PartnerAssessmentRow[]): PillarAverages {
+  const contributing = rows.filter((r) => !r.excludedFromStats && r.scoresByPillar !== null);
+  const pillarKeys = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'] as const;
+
+  const result = {} as PillarAverages;
+  for (const key of pillarKeys) {
+    const values = contributing
+      .map((r) => r.scoresByPillar?.[key])
+      .filter((v): v is number => v !== undefined && v !== null);
+    result[key] = values.length === 0 ? null : Math.round(values.reduce((a, b) => a + b, 0) / values.length);
+  }
+  return result;
 }
 
 // ─── Partner portfolio ────────────────────────────────────────────────────────
