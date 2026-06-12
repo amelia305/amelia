@@ -16,7 +16,7 @@ import { listEmployeesForCompany } from '$lib/server/employees';
 export interface CompanyWithId {
   id: string;
   name: string;
-  companyAdminUid: string;
+  companyAdminUid: string | null;
   partnerUid: string;
   stats?: Omit<CompanyStats, 'updatedAt'>;
   counters?: { tokensCreated: number; employeesActive: number; employeesCompleted: number };
@@ -319,7 +319,8 @@ export interface PartnerPortfolioRow {
   employeesActive: number;
   employeesCompleted: number;
   completionPct: number | null;
-  companyAdminUid: string;
+  companyAdminUid: string | null;
+  adminStatus: 'active' | 'pending';
 }
 
 /**
@@ -365,6 +366,7 @@ export async function listCompaniesForPartner(
       id: doc.id,
       name: parsed.data.name,
       companyAdminUid: parsed.data.companyAdminUid,
+      adminStatus: parsed.data.companyAdminUid === null ? 'pending' : 'active',
       weightedIsme: parsed.data.stats?.weightedIsme ?? null,
       tokensCreated,
       employeesActive,

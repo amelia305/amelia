@@ -152,6 +152,7 @@ describe('listCompaniesForPartner', () => {
       id: 'company-1',
       name: 'Test Company',
       companyAdminUid: 'admin-1',
+      adminStatus: 'active',
       weightedIsme: 80,
       tokensCreated: 10,
       employeesActive: 20,

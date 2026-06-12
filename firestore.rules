@@ -71,5 +71,11 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
           && request.resource.data.status == 'expired';
     }
+
+    // ─── Admin Invites ────────────────────────────────────────────────────────
+    // server-only bearer secrets, deny all client access
+    match /adminInvites/{inviteToken} {
+      allow read, write: if false;
+    }
   }
 }

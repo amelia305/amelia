@@ -1,13 +1,215 @@
 <script lang="ts">
+  import { enhance } from '$app/forms';
+  import { invalidate } from '$app/navigation';
   import type { PageData } from './$types';
+  import { z } from 'zod';
 
   const { data }: { data: PageData } = $props();
+
+  // ─── Create panel state ───────────────────────────────────────────────────
+
+  let showCreatePanel = $state(false);
+  let creating = $state(false);
+  let createResult = $state<{ invitation: { ok: boolean; email: string } } | null>(null);
+  let createError = $state<string | null>(null);
+
+  const CreateResultSchema = z.object({
+    success: z.boolean(),
+    invitation: z.object({ ok: z.boolean(), email: z.string() }),
+  });
 </script>
 
 <div class="space-y-6">
   <div class="flex items-center justify-between">
     <h1 class="text-2xl font-bold text-slate-800">Cartera de empresas</h1>
+    <button
+      type="button"
+      onclick={() => { showCreatePanel = !showCreatePanel; createResult = null; }}
+      class="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+      aria-expanded={showCreatePanel}
+      aria-controls="create-empresa-panel"
+    >
+      <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+        <path fill-rule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clip-rule="evenodd" />
+      </svg>
+      Nueva empresa
+    </button>
   </div>
+
+  <!-- Create panel -->
+  {#if showCreatePanel}
+    <div
+      id="create-empresa-panel"
+      class="rounded-lg border border-slate-200 bg-white p-6 shadow-sm"
+      role="region"
+      aria-label="Crear nueva empresa"
+    >
+      <h2 class="mb-4 text-base font-semibold text-slate-800">Nueva empresa</h2>
+      <form
+        method="POST"
+        action="?/create"
+        use:enhance={({ formElement }) => {
+          creating = true;
+          createResult = null;
+          createError = null;
+          return async ({ result }) => {
+            creating = false;
+            if (result.type === 'success' && result.data) {
+              const parsed = CreateResultSchema.safeParse(result.data);
+              if (parsed.success) {
+                createResult = { invitation: parsed.data.invitation };
+                showCreatePanel = false;
+                formElement.reset();
+                await invalidate('app:empresas');
+              }
+            } else if (result.type === 'failure') {
+              const msg = (result.data as Record<string, unknown> | undefined)?.message;
+              createError = typeof msg === 'string' ? msg : 'No se pudo crear la empresa. Intentá de nuevo.';
+            }
+          };
+        }}
+        class="space-y-4"
+      >
+        <div>
+          <label for="empresa-name" class="block text-sm font-medium text-slate-700">
+            Nombre de la empresa <span class="text-red-500" aria-hidden="true">*</span>
+          </label>
+          <input
+            id="empresa-name"
+            name="name"
+            type="text"
+            required
+            autocomplete="organization"
+            class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            placeholder="Ej. Acme S.A."
+          />
+        </div>
+        <div>
+          <label for="empresa-admin-email" class="block text-sm font-medium text-slate-700">
+            Correo del administrador <span class="text-red-500" aria-hidden="true">*</span>
+          </label>
+          <input
+            id="empresa-admin-email"
+            name="adminEmail"
+            type="email"
+            required
+            autocomplete="email"
+            class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            placeholder="admin@empresa.com"
+          />
+        </div>
+        {#if createError !== null}
+          <div
+            class="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4"
+            role="alert"
+            aria-live="assertive"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="mt-0.5 h-5 w-5 shrink-0 text-red-500" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clip-rule="evenodd" />
+            </svg>
+            <p class="flex-1 text-sm text-red-700">{createError}</p>
+            <button
+              type="button"
+              onclick={() => { createError = null; }}
+              class="ml-auto shrink-0 rounded p-1 text-red-600 hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-red-500"
+              aria-label="Cerrar error"
+              tabindex="0"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" />
+              </svg>
+            </button>
+          </div>
+        {/if}
+        <div class="flex items-center gap-3">
+          <button
+            type="submit"
+            disabled={creating}
+            class="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 disabled:opacity-60"
+            aria-busy={creating}
+          >
+            {#if creating}
+              <svg class="h-4 w-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+              </svg>
+              Creando…
+            {:else}
+              Crear empresa
+            {/if}
+          </button>
+          <button
+            type="button"
+            onclick={() => { showCreatePanel = false; }}
+            class="rounded-md px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2"
+            tabindex="0"
+          >
+            Cancelar
+          </button>
+        </div>
+      </form>
+    </div>
+  {/if}
+
+  <!-- Result banner -->
+  {#if createResult !== null}
+    {#if createResult.invitation.ok}
+      <div
+        class="flex items-start gap-3 rounded-lg border border-green-200 bg-green-50 p-4"
+        role="status"
+        aria-live="polite"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" class="mt-0.5 h-5 w-5 shrink-0 text-green-500" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
+        </svg>
+        <div>
+          <p class="text-sm font-medium text-green-800">Empresa creada correctamente</p>
+          <p class="mt-0.5 text-sm text-green-700">
+            Invitación enviada a <span class="font-medium">{createResult.invitation.email}</span>.
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={() => { createResult = null; }}
+          class="ml-auto shrink-0 rounded p-1 text-green-600 hover:bg-green-100 focus:outline-none focus:ring-2 focus:ring-green-500"
+          aria-label="Cerrar notificación"
+          tabindex="0"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" />
+          </svg>
+        </button>
+      </div>
+    {:else}
+      <div
+        class="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4"
+        role="alert"
+        aria-live="assertive"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" class="mt-0.5 h-5 w-5 shrink-0 text-amber-500" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clip-rule="evenodd" />
+        </svg>
+        <div>
+          <p class="text-sm font-medium text-amber-800">Empresa creada, pero el correo falló</p>
+          <p class="mt-0.5 text-sm text-amber-700">
+            No se pudo enviar la invitación a <span class="font-medium">{createResult.invitation.email}</span>.
+            Usá <strong>Reenviar</strong> cuando esté disponible.
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={() => { createResult = null; }}
+          class="ml-auto shrink-0 rounded p-1 text-amber-600 hover:bg-amber-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
+          aria-label="Cerrar notificación"
+          tabindex="0"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" />
+          </svg>
+        </button>
+      </div>
+    {/if}
+  {/if}
 
   {#await data.portfolio}
     <!-- Skeleton rows while loading -->
@@ -93,12 +295,22 @@
             {#each rows as row (row.id)}
               <tr class="hover:bg-slate-50 transition-colors">
                 <td class="px-6 py-4 text-sm font-medium text-slate-900">
-                  <a
-                    href="/empresas/{row.id}"
-                    class="hover:text-blue-700 hover:underline focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1 rounded"
-                  >
-                    {row.name}
-                  </a>
+                  <div class="flex items-center gap-2">
+                    <a
+                      href="/empresas/{row.id}"
+                      class="hover:text-blue-700 hover:underline focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1 rounded"
+                    >
+                      {row.name}
+                    </a>
+                    {#if row.adminStatus === 'pending'}
+                      <span
+                        class="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700"
+                        title="Invitación de administrador pendiente"
+                      >
+                        Admin pendiente
+                      </span>
+                    {/if}
+                  </div>
                 </td>
                 <td class="px-6 py-4 text-sm text-slate-700">
                   {row.weightedIsme !== null ? row.weightedIsme.toFixed(1) : '—'}

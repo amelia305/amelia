@@ -252,21 +252,23 @@ export const CompanyCountersSchema = z.object({
 export interface Company {
   readonly name: string;
   readonly partnerUid: string;
-  readonly companyAdminUid: string;
+  readonly companyAdminUid: string | null;
   readonly createdAt: Date;
   readonly createdBy: string;
   readonly stats?: CompanyStats;
   readonly counters?: CompanyCounters;
+  readonly pendingAdminEmail?: string | null;
 }
 
 export const CompanySchema = z.object({
   name: z.string().min(1),
   partnerUid: z.string(),
-  companyAdminUid: z.string(),
+  companyAdminUid: z.string().nullable(),
   createdAt: z.unknown(),
   createdBy: z.string(),
   stats: CompanyStatsSchema.optional(),
   counters: CompanyCountersSchema.optional(),
+  pendingAdminEmail: z.string().email().nullable().optional(),
 });
 
 // ─── CSV Batch Upload ─────────────────────────────────────────────────────────
@@ -306,10 +308,46 @@ export const PartnerSchema = z.object({
   createdBy: z.string(),
 });
 
+// ─── Admin Invite ─────────────────────────────────────────────────────────────
+
+export type AdminInviteStatus = 'pending' | 'claimed' | 'expired' | 'revoked';
+
+export interface AdminInvite {
+  readonly companyId: string;
+  readonly companyName: string;
+  readonly email: string;
+  readonly status: AdminInviteStatus;
+  readonly createdAt: unknown;
+  readonly expiresAt: unknown;
+  readonly createdBy: string;
+  readonly claimedAt: unknown | null;
+  readonly claimedByUid: string | null;
+  readonly lastSentAt: unknown | null;
+  readonly lastSendStatus: 'sent' | 'failed' | null;
+  readonly sendCount: number;
+}
+
+export const AdminInviteSchema = z.object({
+  companyId: z.string(),
+  companyName: z.string().min(1),
+  email: z.string().email(),
+  status: z.enum(['pending', 'claimed', 'expired', 'revoked']),
+  createdAt: z.unknown(),
+  expiresAt: z.unknown(),
+  createdBy: z.string(),
+  claimedAt: z.unknown().nullable(),
+  claimedByUid: z.string().nullable(),
+  lastSentAt: z.unknown().nullable(),
+  lastSendStatus: z.enum(['sent', 'failed']).nullable(),
+  sendCount: z.number().int().min(0),
+});
+
 // ─── Audit ────────────────────────────────────────────────────────────────────
 
 export type AuditAction =
   | 'company.seeded'
+  | 'company.created'
+  | 'adminInvite.created'
   | 'employee.created'
   | 'employee.archived'
   | 'token.created'

@@ -234,7 +234,7 @@ describe('buildCompanyDashboard (stats from company doc)', () => {
     // .limit(n) is applied to the recent-assessments query.
     const { db, limitFn } = makeRecentAssessmentFirestore([]);
     const company: CompanyWithId = {
-      id: 'cmp-1', name: 'Test Corp', companyAdminUid: 'a1', partnerUid: 'p1',
+      id: 'cmp-1', name: 'Test Corp', companyAdminUid: 'a1' as string | null, partnerUid: 'p1',
       stats: companyStats,
     };
     const dashboard = await buildCompanyDashboard(db, company, 10);
@@ -245,7 +245,7 @@ describe('buildCompanyDashboard (stats from company doc)', () => {
   it('returns zeroed stats when company.stats is undefined', async () => {
     const { db } = makeRecentAssessmentFirestore([]);
     const company: CompanyWithId = {
-      id: 'cmp-2', name: 'New Corp', companyAdminUid: 'a2', partnerUid: 'p2',
+      id: 'cmp-2', name: 'New Corp', companyAdminUid: 'a2' as string | null, partnerUid: 'p2',
     };
     const dashboard = await buildCompanyDashboard(db, company, 10);
     expect(dashboard.stats.weightedIsme).toBe(0);
@@ -256,7 +256,7 @@ describe('buildCompanyDashboard (stats from company doc)', () => {
   it('passes recentLimit to listRecentAssessmentsForCompany', async () => {
     const { db, limitFn } = makeRecentAssessmentFirestore([]);
     const company: CompanyWithId = {
-      id: 'cmp-3', name: 'Corp', companyAdminUid: 'a3', partnerUid: 'p3',
+      id: 'cmp-3', name: 'Corp', companyAdminUid: 'a3' as string | null, partnerUid: 'p3',
       stats: companyStats,
     };
     await buildCompanyDashboard(db, company, 5);
