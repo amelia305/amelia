@@ -5,6 +5,10 @@ vi.mock('firebase-admin/firestore', () => ({
   Timestamp: {
     now: vi.fn(() => ({ seconds: 1000, nanoseconds: 0 })),
   },
+  FieldValue: {
+    increment: vi.fn((n: number) => ({ _type: 'increment', _value: n })),
+    delete: vi.fn(() => ({ _type: 'delete' })),
+  },
 }));
 
 import { listEmployeesForCompany, createEmployee, archiveEmployee } from '$lib/server/employees';
@@ -54,6 +58,7 @@ function makeDocFirestore(docId: string, exists: boolean, data: Record<string, u
   };
   const companyDocRef = {
     collection: vi.fn().mockReturnValue(employeesCol),
+    update: vi.fn().mockResolvedValue(undefined),
   };
   // Transaction stub: delegates get/set/update back to the same doc mocks so
   // assertions on docRef.set/update still work.
@@ -163,6 +168,7 @@ describe('createEmployee', () => {
     };
     const companyDocRef = {
       collection: vi.fn((name: string) => (name === 'audit' ? auditCol : employeesCol)),
+      update: vi.fn().mockResolvedValue(undefined),
     };
     const tx = {
       get: (ref: { get: () => Promise<unknown> }) => ref.get(),
@@ -209,6 +215,7 @@ describe('createEmployee', () => {
     };
     const companyDocRef = {
       collection: vi.fn((name: string) => (name === 'audit' ? auditCol : employeesCol)),
+      update: vi.fn().mockResolvedValue(undefined),
     };
     const tx = {
       get: (ref: { get: () => Promise<unknown> }) => ref.get(),

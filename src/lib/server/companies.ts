@@ -2,6 +2,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import {
   CompanySchema,
+  CompanyCountersSchema,
   AssessmentSchema,
   type CompanyStats,
   type Role,
@@ -209,6 +210,72 @@ export async function buildCompanyDashboard(
   ).length;
   const stats = company.stats ?? recomputeCompanyStats([]);
   return { company, stats, recentAssessments, excludedCount };
+}
+
+// ─── Partner portfolio ────────────────────────────────────────────────────────
+
+export interface PartnerPortfolioRow {
+  id: string;
+  name: string;
+  weightedIsme: number | null;
+  tokensCreated: number;
+  employeesActive: number;
+  employeesCompleted: number;
+  completionPct: number | null;
+  companyAdminUid: string;
+}
+
+/**
+ * Compute completion percentage clamped to [0, 100].
+ * Returns null when `active === 0` (renders as "—" in the UI).
+ * Clamped because archiving a non-completed employee decrements `employeesActive`
+ * without touching `employeesCompleted`, which can produce completed > active
+ * transiently (ADR-006).
+ */
+export function computeCompletionPct(completed: number, active: number): number | null {
+  if (active === 0) return null;
+  return Math.min(100, Math.round((completed / active) * 100));
+}
+
+/**
+ * Fetch all companies for a partner, returning only company-level aggregates.
+ * No employee subcollection is read — PII boundary preserved (ADR-006).
+ */
+export async function listCompaniesForPartner(
+  db: Firestore,
+  partnerUid: string
+): Promise<PartnerPortfolioRow[]> {
+  const snap = await db
+    .collection('companies')
+    .where('partnerUid', '==', partnerUid)
+    .get();
+
+  const result: PartnerPortfolioRow[] = [];
+  for (const doc of snap.docs) {
+    const parsed = CompanySchema.safeParse(doc.data());
+    if (!parsed.success) continue;
+
+    const counters = parsed.data.counters
+      ? CompanyCountersSchema.safeParse(parsed.data.counters)
+      : null;
+    const c = counters?.success ? counters.data : null;
+
+    const tokensCreated = c?.tokensCreated ?? 0;
+    const employeesActive = c?.employeesActive ?? 0;
+    const employeesCompleted = c?.employeesCompleted ?? 0;
+
+    result.push({
+      id: doc.id,
+      name: parsed.data.name,
+      companyAdminUid: parsed.data.companyAdminUid,
+      weightedIsme: parsed.data.stats?.weightedIsme ?? null,
+      tokensCreated,
+      employeesActive,
+      employeesCompleted,
+      completionPct: computeCompletionPct(employeesCompleted, employeesActive),
+    });
+  }
+  return result;
 }
 
 // Partial schema used only for the companyId field existence check.

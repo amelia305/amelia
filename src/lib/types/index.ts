@@ -231,6 +231,22 @@ export const IntakePayloadSchema = z.object({
   tenureMonths: z.number().int().min(0).max(600),
 });
 
+// ─── Company Counters ─────────────────────────────────────────────────────────
+
+export interface CompanyCounters {
+  readonly tokensCreated: number;
+  readonly employeesActive: number;
+  readonly employeesCompleted: number;
+  readonly updatedAt: unknown;
+}
+
+export const CompanyCountersSchema = z.object({
+  tokensCreated: z.number().int().min(0),
+  employeesActive: z.number().int().min(0),
+  employeesCompleted: z.number().int().min(0),
+  updatedAt: z.unknown(),
+});
+
 // ─── Company ──────────────────────────────────────────────────────────────────
 
 export interface Company {
@@ -240,6 +256,7 @@ export interface Company {
   readonly createdAt: Date;
   readonly createdBy: string;
   readonly stats?: CompanyStats;
+  readonly counters?: CompanyCounters;
 }
 
 export const CompanySchema = z.object({
@@ -249,6 +266,7 @@ export const CompanySchema = z.object({
   createdAt: z.unknown(),
   createdBy: z.string(),
   stats: CompanyStatsSchema.optional(),
+  counters: CompanyCountersSchema.optional(),
 });
 
 // ─── CSV Batch Upload ─────────────────────────────────────────────────────────

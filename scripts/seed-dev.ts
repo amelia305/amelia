@@ -10,6 +10,7 @@ const projectId = process.env['FIREBASE_PROJECT_ID'];
 const clientEmail = process.env['FIREBASE_CLIENT_EMAIL'];
 const rawKey = process.env['FIREBASE_PRIVATE_KEY'];
 const seedAdminUidRaw = process.env['SEED_ADMIN_UID'];
+const seedSocioUidRaw = process.env['SEED_SOCIO_UID'];
 
 if (!projectId || !clientEmail || !rawKey) {
   console.error('Missing required Firebase env vars. Copy .env.example to .env and fill in values.');
@@ -21,7 +22,13 @@ if (!seedAdminUidRaw) {
   process.exit(1);
 }
 
+if (!seedSocioUidRaw) {
+  console.error('SEED_SOCIO_UID is required. Set it in .env to an existing Firebase Auth UID for the socio account.');
+  process.exit(1);
+}
+
 const SEED_ADMIN_UID: string = seedAdminUidRaw;
+const SEED_SOCIO_UID: string = seedSocioUidRaw;
 
 const privateKey = rawKey.replace(/\\n/g, '\n');
 
@@ -104,10 +111,16 @@ async function main(): Promise<void> {
   await db.runTransaction(async (t) => {
     t.set(companyRef, {
       name: 'Empresa Demo S.A.S.',
-      partnerUid: 'seed-partner-uid',
+      partnerUid: SEED_SOCIO_UID,
       companyAdminUid: SEED_ADMIN_UID,
       createdAt: now,
       createdBy: 'seed-dev',
+      counters: {
+        tokensCreated: 3,
+        employeesActive: 3,
+        employeesCompleted: 0,
+        updatedAt: now,
+      },
     });
 
     for (let i = 0; i < employees.length; i++) {
@@ -167,9 +180,19 @@ async function main(): Promise<void> {
     companyIds: [companyId],
   });
 
+  // Set socio custom claims and write the partners document.
+  await auth.setCustomUserClaims(SEED_SOCIO_UID, { role: 'socio' });
+  await db.collection('partners').doc(SEED_SOCIO_UID).set({
+    name: 'Socio Demo',
+    email: '',
+    createdAt: now,
+    createdBy: 'seed-dev',
+  });
+
   console.log('\nSeed complete.');
   console.log(`  Company ID : ${companyId}`);
   console.log(`  Admin UID  : ${SEED_ADMIN_UID}`);
+  console.log(`  Socio UID  : ${SEED_SOCIO_UID}`);
   console.log('  Custom claims set — sign out and back in to refresh the session.\n');
   console.log('Token URLs:');
   for (let i = 0; i < employees.length; i++) {

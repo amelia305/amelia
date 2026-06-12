@@ -117,7 +117,8 @@ describe('dashboard load', () => {
     expect(dashboards[0].stats.weightedIsme).toBe(expectedStats.weightedIsme);
   });
 
-  it('throws 501 for socio role', async () => {
+  it('redirects socio role to /empresas (303)', async () => {
+    let thrownLocation: string | undefined;
     let thrownStatus: number | undefined;
     try {
       await load({
@@ -125,9 +126,12 @@ describe('dashboard load', () => {
         depends: vi.fn(),
     } as unknown as Parameters<typeof load>[0]);
     } catch (e: unknown) {
-      thrownStatus = (e as { status: number }).status;
+      const err = e as { status?: number; location?: string };
+      thrownStatus = err.status;
+      thrownLocation = err.location;
     }
-    expect(thrownStatus).toBe(501);
+    expect(thrownStatus).toBe(303);
+    expect(thrownLocation).toBe('/empresas');
   });
 
   it('throws 501 for superadmin role', async () => {

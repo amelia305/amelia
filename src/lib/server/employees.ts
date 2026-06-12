@@ -1,4 +1,4 @@
-import { Timestamp } from 'firebase-admin/firestore';
+import { Timestamp, FieldValue } from 'firebase-admin/firestore';
 import type { Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { EmployeeSchema, RoleSchema, type Role, type Gender, type Employee, type IntakePayload, type CsvRow, type CsvIngestResult } from '$lib/types';
@@ -150,8 +150,9 @@ export async function createEmployee(
   const parsed = CreateEmployeeInputSchema.parse(input);
   const now = Timestamp.now();
 
-  const employeeRef = db.collection('companies').doc(companyId).collection('employees').doc();
-  const auditRef = db.collection('companies').doc(companyId).collection('audit').doc();
+  const companyRef = db.collection('companies').doc(companyId);
+  const employeeRef = companyRef.collection('employees').doc();
+  const auditRef = companyRef.collection('audit').doc();
 
   await db.runTransaction(async (t) => {
     t.set(employeeRef, {
@@ -170,6 +171,10 @@ export async function createEmployee(
       actorUid,
       timestamp: now,
       meta: { employeeId: employeeRef.id, role: parsed.role },
+    });
+    t.update(companyRef, {
+      'counters.employeesActive': FieldValue.increment(1),
+      'counters.updatedAt': now,
     });
   });
 
@@ -399,18 +404,17 @@ export async function archiveEmployee(
   companyId: string,
   actorUid: string
 ): Promise<void> {
-  const employeeRef = db
-    .collection('companies')
-    .doc(companyId)
-    .collection('employees')
-    .doc(employeeId);
-  const auditRef = db.collection('companies').doc(companyId).collection('audit').doc();
+  const companyRef = db.collection('companies').doc(companyId);
+  const employeeRef = companyRef.collection('employees').doc(employeeId);
+  const auditRef = companyRef.collection('audit').doc();
 
   await db.runTransaction(async (t) => {
     const snap = await t.get(employeeRef);
     if (!snap.exists) {
       throw new Error(`Employee ${employeeId} not found in company ${companyId}`);
     }
+    const parseResult = EmployeeSchema.pick({ latestAssessmentId: true }).safeParse(snap.data());
+    const hasCompleted = parseResult.success && !!parseResult.data.latestAssessmentId;
     const now = Timestamp.now();
     t.update(employeeRef, { archived: true });
     t.set(auditRef, {
@@ -418,6 +422,11 @@ export async function archiveEmployee(
       actorUid,
       timestamp: now,
       meta: { employeeId },
+    });
+    t.update(companyRef, {
+      'counters.employeesActive': FieldValue.increment(-1),
+      'counters.updatedAt': now,
+      ...(hasCompleted ? { 'counters.employeesCompleted': FieldValue.increment(-1) } : {}),
     });
   });
 }

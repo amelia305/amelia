@@ -42,6 +42,7 @@ export async function submitAssessment(
   await db.runTransaction(async (t) => {
     const tokenSnap = await t.get(tokenRef);
     const companySnap = await t.get(companyRef);
+    const employeeSnap = await t.get(employeeRef);
 
     const tokenStatus = tokenSnap.data()?.['status'];
     if (tokenStatus !== 'pending' && tokenStatus !== 'inProgress') {
@@ -59,6 +60,7 @@ export async function submitAssessment(
 
     const newStats = computeCompanyStats(prevStats, { role: args.role, isme });
     const now = Timestamp.now();
+    const isFirstCompletion = !employeeSnap.data()?.['latestAssessmentId'];
 
     t.set(assessmentRef, {
       employeeId: args.employeeId,
@@ -84,6 +86,9 @@ export async function submitAssessment(
         ...newStats,
         updatedAt: now,
       },
+      ...(isFirstCompletion
+        ? { 'counters.employeesCompleted': FieldValue.increment(1), 'counters.updatedAt': now }
+        : {}),
     });
 
     t.set(auditRef, {
@@ -116,6 +121,7 @@ export async function submitExcludedAssessment(
 
   await db.runTransaction(async (t) => {
     const tokenSnap = await t.get(tokenRef);
+    const employeeSnap = await t.get(employeeRef);
 
     const tokenStatus = tokenSnap.data()?.['status'];
     if (tokenStatus !== 'pending' && tokenStatus !== 'inProgress') {
@@ -128,6 +134,7 @@ export async function submitExcludedAssessment(
     }
 
     const now = Timestamp.now();
+    const isFirstCompletion = !employeeSnap.data()?.['latestAssessmentId'];
 
     t.set(assessmentRef, {
       employeeId: args.employeeId,
@@ -154,6 +161,13 @@ export async function submitExcludedAssessment(
 
     // NOTE: company stats doc is intentionally NOT updated — excluded assessments
     // contribute zero to the ISME. The stats doc reflects only active assessments.
+    // counters.employeesCompleted IS incremented (excluded counts toward completion per ADR-006).
+    if (isFirstCompletion) {
+      t.update(companyRef, {
+        'counters.employeesCompleted': FieldValue.increment(1),
+        'counters.updatedAt': now,
+      });
+    }
 
     t.set(auditRef, {
       action: 'assessment.excluded',

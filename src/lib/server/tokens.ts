@@ -157,13 +157,10 @@ export async function createTokenForEmployee(
   if (!tokenResult.ok) return tokenResult;
   const tokenValue = tokenResult.value;
 
-  const employeeRef = db
-    .collection('companies')
-    .doc(params.companyId)
-    .collection('employees')
-    .doc(params.employeeId);
+  const companyRef = db.collection('companies').doc(params.companyId);
+  const employeeRef = companyRef.collection('employees').doc(params.employeeId);
   const newTokenRef = db.collection('tokens').doc(tokenValue);
-  const auditRef = db.collection('companies').doc(params.companyId).collection('audit').doc();
+  const auditRef = companyRef.collection('audit').doc();
 
   return db.runTransaction(async (t): Promise<TokenResult<CreateTokenResult>> => {
     const empSnap = await t.get(employeeRef);
@@ -217,6 +214,11 @@ export async function createTokenForEmployee(
         role,
         replacedToken: typeof priorActive === 'string' ? priorActive : null,
       },
+    });
+
+    t.update(companyRef, {
+      'counters.tokensCreated': FieldValue.increment(1),
+      'counters.updatedAt': now,
     });
 
     return { ok: true, value: { value: tokenValue, expiresAt } };

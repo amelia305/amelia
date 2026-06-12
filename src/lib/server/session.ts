@@ -42,6 +42,7 @@ export async function verifyAndReadUser(cookie: string): Promise<VerifyResult> {
       email: decoded.value.email ?? null,
       role: roleResult.data,
       companyIds,
+      ...(roleResult.data === 'socio' ? { partnerUid: decoded.value.uid } : {}),
     },
   };
 }

@@ -39,24 +39,33 @@
       </div>
 
       <nav class="hidden sm:flex items-center gap-1" aria-label="Navegación principal">
-        <a
-          href="/dashboard"
-          class="px-3 py-1.5 rounded-md text-sm text-blue-100 hover:bg-blue-800 transition-colors"
-        >
-          Dashboard
-        </a>
-        <a
-          href="/empleados"
-          class="px-3 py-1.5 rounded-md text-sm text-blue-100 hover:bg-blue-800 transition-colors"
-        >
-          Empleados
-        </a>
-        <a
-          href="/reportes"
-          class="px-3 py-1.5 rounded-md text-sm text-blue-100 hover:bg-blue-800 transition-colors"
-        >
-          Reportes
-        </a>
+        {#if data.user.role === 'socio'}
+          <a
+            href="/empresas"
+            class="px-3 py-1.5 rounded-md text-sm text-blue-100 hover:bg-blue-800 transition-colors"
+          >
+            Empresas
+          </a>
+        {:else if data.user.role === 'adminEmpresa'}
+          <a
+            href="/dashboard"
+            class="px-3 py-1.5 rounded-md text-sm text-blue-100 hover:bg-blue-800 transition-colors"
+          >
+            Dashboard
+          </a>
+          <a
+            href="/empleados"
+            class="px-3 py-1.5 rounded-md text-sm text-blue-100 hover:bg-blue-800 transition-colors"
+          >
+            Empleados
+          </a>
+          <a
+            href="/reportes"
+            class="px-3 py-1.5 rounded-md text-sm text-blue-100 hover:bg-blue-800 transition-colors"
+          >
+            Reportes
+          </a>
+        {/if}
       </nav>
 
       <div class="flex items-center gap-3">

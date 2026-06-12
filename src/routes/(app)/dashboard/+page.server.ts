@@ -1,4 +1,4 @@
-import { error } from '@sveltejs/kit';
+import { error, redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 import { adminDb } from '$lib/server/firebase';
 import {
@@ -24,7 +24,11 @@ export const load: PageServerLoad = async ({ locals, depends }): Promise<LoadRes
     return { dashboards: dashboardsPromise };
   }
 
-  if (user.role === 'socio' || user.role === 'superadmin') {
+  if (user.role === 'socio') {
+    redirect(303, '/empresas');
+  }
+
+  if (user.role === 'superadmin') {
     throw error(501, 'not implemented');
   }
 

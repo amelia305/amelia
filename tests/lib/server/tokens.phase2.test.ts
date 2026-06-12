@@ -15,6 +15,10 @@ const { MockTimestamp } = vi.hoisted(() => {
 
 vi.mock('firebase-admin/firestore', () => ({
   Timestamp: MockTimestamp,
+  FieldValue: {
+    increment: vi.fn((n: number) => ({ _type: 'increment', _value: n })),
+    delete: vi.fn(() => ({ _type: 'delete' })),
+  },
 }));
 
 // ─── Mock env ─────────────────────────────────────────────────────────────────
@@ -84,6 +88,7 @@ function makePhase2Firestore(opts: {
             if (sub === 'audit') return { doc: vi.fn().mockReturnValue(auditDocRef) };
             return { doc: vi.fn().mockReturnValue(employeeDocRef) };
           }),
+          update: vi.fn().mockResolvedValue(undefined),
         }),
       };
     }),

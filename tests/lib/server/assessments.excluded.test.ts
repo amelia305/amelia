@@ -180,6 +180,8 @@ describe('submitExcludedAssessment', () => {
       }),
     };
 
+    // get returns tokenSnap for both tokenRef and employeeRef reads;
+    // employeeSnap.data() returns { status, expiresAt } — no latestAssessmentId.
     mockTransaction.get.mockResolvedValue(tokenSnap);
 
     const args = {
@@ -192,11 +194,13 @@ describe('submitExcludedAssessment', () => {
 
     await submitExcludedAssessment(mockDb, args);
 
-    // Verify that no update was made to the company ref itself
-    const companyUpdateCalls = mockTransaction.update.mock.calls.filter(
-      (call: readonly unknown[]) => call[0] === mockCompanyRef
+    // T1: submitExcludedAssessment now updates counters.employeesCompleted on the
+    // company ref (first-completion guard). What it must NOT do is write a `stats`
+    // field (that path is only for submitAssessment). Assert no stats write occurs.
+    const statsWriteCalls = mockTransaction.update.mock.calls.filter(
+      (call: readonly unknown[]) => call[0] === mockCompanyRef && 'stats' in (call[1] as object)
     );
-    expect(companyUpdateCalls.length).toBe(0);
+    expect(statsWriteCalls.length).toBe(0);
   });
 
   it('should write audit record with assessment.excluded action', async () => {

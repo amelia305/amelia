@@ -129,7 +129,8 @@ describe('submitAssessment denormalization', () => {
           }),
         });
       }
-      return Promise.resolve({});
+      // Default: employee snap — no latestAssessmentId (first completion)
+      return Promise.resolve({ data: () => ({}) });
     });
   });
 

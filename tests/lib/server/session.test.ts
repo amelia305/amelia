@@ -129,7 +129,7 @@ describe('verifyAndReadUser', () => {
     expect(result).toEqual({ ok: false, reason: 'invalid_session' });
   });
 
-  it('returns { ok: true, user } for socio role', async () => {
+  it('returns { ok: true, user } for socio role with partnerUid set', async () => {
     mockVerifySessionCookie.mockResolvedValue({
       uid: 'partner-1',
       email: 'partner@test.com',
@@ -139,7 +139,24 @@ describe('verifyAndReadUser', () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.user.role).toBe('socio');
+      expect(result.user.partnerUid).toBe('partner-1');
       expect(result.user.companyIds).toEqual([]);
+    }
+  });
+
+  it('does not set partnerUid for adminEmpresa role', async () => {
+    mockVerifySessionCookie.mockResolvedValue({
+      uid: 'admin-1',
+      email: 'admin@test.com',
+      role: 'adminEmpresa',
+      companyIds: ['company-a'],
+    });
+    const result = await verifyAndReadUser('admin-cookie');
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.user.role).toBe('adminEmpresa');
+      expect(result.user.partnerUid).toBeUndefined();
+      expect(result.user.companyIds).toEqual(['company-a']);
     }
   });
 

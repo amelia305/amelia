@@ -5,6 +5,10 @@ vi.mock('firebase-admin/firestore', () => ({
   Timestamp: {
     now: vi.fn(() => ({ seconds: 1000, nanoseconds: 0 })),
   },
+  FieldValue: {
+    increment: vi.fn((n: number) => ({ _type: 'increment', _value: n })),
+    delete: vi.fn(() => ({ _type: 'delete' })),
+  },
 }));
 
 // ─── Mock orchestrateInvitation ───────────────────────────────────────────────
