@@ -9,9 +9,11 @@
 
 import { FieldValue } from 'firebase-admin/firestore';
 import type { Firestore } from 'firebase-admin/firestore';
+import { z } from 'zod';
 import { nanoid } from 'nanoid';
 import { ADMIN_INVITE_EXPIRY_DAYS } from '$env/static/private';
 import { sendAdminInviteEmail, type ResendLike, type EmailResult } from '$lib/server/email';
+import { AdminInviteSchema, type ClaimResult } from '$lib/types';
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -173,4 +175,169 @@ export async function dispatchAdminInviteEmail(
   }
 
   return result;
+}
+
+// ─── Claim ────────────────────────────────────────────────────────────────────
+
+/** DI interface for Firebase Admin Auth — mirrors ResendLike (ADR-005). */
+export interface AuthLike {
+  verifyIdToken(token: string): Promise<{
+    uid: string;
+    email?: string;
+    email_verified?: boolean;
+    firebase?: { sign_in_provider?: string };
+  }>;
+  setCustomUserClaims(uid: string, claims: Record<string, unknown>): Promise<void>;
+}
+
+export type ReadClaimableInviteResult =
+  | { state: 'claimable'; companyName: string; email: string }
+  | { state: 'expired' }
+  | { state: 'claimed' }
+  | { state: 'not_found' };
+
+export interface ClaimAdminInviteDeps {
+  db: Firestore;
+  auth: AuthLike;
+}
+
+// Extends AdminInviteSchema so that expiresAt is a Date | null after parsing.
+const ParsedInviteSchema = AdminInviteSchema.extend({
+  expiresAt: z.unknown().transform((val): Date | null => {
+    if (
+      val !== null &&
+      typeof val === 'object' &&
+      'toDate' in val &&
+      typeof val.toDate === 'function'
+    ) {
+      const d = val.toDate();
+      return d instanceof Date ? d : null;
+    }
+    return null;
+  }),
+});
+
+export async function readClaimableInvite(
+  db: Firestore,
+  inviteToken: string
+): Promise<ReadClaimableInviteResult> {
+  const inviteRef = db.collection('adminInvites').doc(inviteToken);
+  const snap = await inviteRef.get();
+  if (!snap.exists) return { state: 'not_found' };
+
+  const parsed = ParsedInviteSchema.safeParse(snap.data());
+  if (!parsed.success) return { state: 'not_found' };
+
+  const invite = parsed.data;
+
+  if (invite.status === 'claimed') return { state: 'claimed' };
+  if (invite.status !== 'pending') return { state: 'expired' };
+
+  // null expiresAt (malformed field) is treated as expired — correct defensive behaviour.
+  // Do not add a null-guard that would make broken invites claimable.
+  if (invite.expiresAt === null || invite.expiresAt < new Date()) {
+    await inviteRef.update({ status: 'expired' });
+    return { state: 'expired' };
+  }
+
+  const companySnap = await db.collection('companies').doc(invite.companyId).get();
+  const rawName: unknown = companySnap.data()?.['name'];
+  const liveCompanyName = typeof rawName === 'string' ? rawName : invite.companyName;
+
+  return { state: 'claimable', companyName: liveCompanyName, email: invite.email };
+}
+
+class ClaimTxnError extends Error {
+  constructor(public readonly reason: 'already_claimed' | 'expired') {
+    super(reason);
+  }
+}
+
+export async function claimAdminInvite(
+  deps: ClaimAdminInviteDeps,
+  input: { inviteToken: string; idToken: string }
+): Promise<ClaimResult> {
+  const { db, auth } = deps;
+  const { inviteToken, idToken } = input;
+
+  let decoded: Awaited<ReturnType<AuthLike['verifyIdToken']>>;
+  try {
+    decoded = await auth.verifyIdToken(idToken);
+  } catch {
+    return { ok: false, reason: 'invalid_token' };
+  }
+
+  // Microsoft Azure accounts may omit email_verified — skip check for microsoft.com
+  if (!decoded.email_verified && decoded.firebase?.sign_in_provider !== 'microsoft.com') {
+    return { ok: false, reason: 'email_unverified' };
+  }
+
+  const inviteRef = db.collection('adminInvites').doc(inviteToken);
+  const snap = await inviteRef.get();
+  if (!snap.exists) return { ok: false, reason: 'not_found' };
+
+  const parsedPre = ParsedInviteSchema.safeParse(snap.data());
+  if (!parsedPre.success) return { ok: false, reason: 'not_found' };
+
+  const invite = parsedPre.data;
+
+  // invite.email is already lowercase (stored at creation time)
+  if (decoded.email?.toLowerCase() !== invite.email) {
+    return { ok: false, reason: 'email_mismatch' };
+  }
+
+  // Idempotent re-claim: same uid → re-apply claims and return ok (self-healing path)
+  if (invite.status === 'claimed' && invite.claimedByUid === decoded.uid) {
+    await auth.setCustomUserClaims(decoded.uid, { role: 'adminEmpresa', companyIds: [invite.companyId] });
+    return { ok: true };
+  }
+
+  if (invite.status === 'claimed') return { ok: false, reason: 'already_claimed' };
+
+  // null expiresAt (malformed field) is treated as expired — do not add a null-guard here.
+  if (invite.status !== 'pending' || invite.expiresAt === null || invite.expiresAt < new Date()) {
+    return { ok: false, reason: 'expired' };
+  }
+
+  const companyRef = db.collection('companies').doc(invite.companyId);
+  const auditRef = db.collection('companies').doc(invite.companyId).collection('audit').doc();
+
+  try {
+    await db.runTransaction(async (t) => {
+      const inTxnSnap = await t.get(inviteRef);
+      if (!inTxnSnap.exists) throw new ClaimTxnError('already_claimed');
+
+      const inTxn = ParsedInviteSchema.safeParse(inTxnSnap.data());
+      if (!inTxn.success) throw new ClaimTxnError('already_claimed');
+
+      if (inTxn.data.status === 'claimed') throw new ClaimTxnError('already_claimed');
+      if (
+        inTxn.data.status !== 'pending' ||
+        inTxn.data.expiresAt === null ||
+        inTxn.data.expiresAt < new Date()
+      ) {
+        throw new ClaimTxnError('expired');
+      }
+
+      t.update(companyRef, { companyAdminUid: decoded.uid, pendingAdminEmail: FieldValue.delete() });
+      t.update(inviteRef, {
+        status: 'claimed',
+        claimedAt: FieldValue.serverTimestamp(),
+        claimedByUid: decoded.uid,
+      });
+      t.set(auditRef, {
+        action: 'adminInvite.claimed',
+        actorUid: decoded.uid,
+        timestamp: FieldValue.serverTimestamp(),
+        meta: { inviteToken, companyId: invite.companyId },
+      });
+    });
+  } catch (err) {
+    if (err instanceof ClaimTxnError) return { ok: false, reason: err.reason };
+    throw err;
+  }
+
+  // setCustomUserClaims must run AFTER the transaction commits (ADR-007)
+  await auth.setCustomUserClaims(decoded.uid, { role: 'adminEmpresa', companyIds: [invite.companyId] });
+  return { ok: true };
 }

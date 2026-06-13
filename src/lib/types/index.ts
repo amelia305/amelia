@@ -344,10 +344,35 @@ export const AdminInviteSchema = z.object({
 
 // ─── Audit ────────────────────────────────────────────────────────────────────
 
+// ─── Invite Claim ─────────────────────────────────────────────────────────────
+
+export const ClaimRequestSchema = z.object({
+  idToken: z.string().min(1),
+  inviteToken: z.string().min(1),
+});
+
+export type ClaimRequest = z.infer<typeof ClaimRequestSchema>;
+
+export type ClaimResult =
+  | { ok: true }
+  | {
+      ok: false;
+      reason:
+        | 'email_mismatch'
+        | 'email_unverified'
+        | 'expired'
+        | 'already_claimed'
+        | 'not_found'
+        | 'invalid_token';
+    };
+
+// ─── Audit ────────────────────────────────────────────────────────────────────
+
 export type AuditAction =
   | 'company.seeded'
   | 'company.created'
   | 'adminInvite.created'
+  | 'adminInvite.claimed'
   | 'employee.created'
   | 'employee.archived'
   | 'token.created'
