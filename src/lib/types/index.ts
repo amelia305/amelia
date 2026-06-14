@@ -371,8 +371,10 @@ export type ClaimResult =
 export type AuditAction =
   | 'company.seeded'
   | 'company.created'
+  | 'company.renamed'
   | 'adminInvite.created'
   | 'adminInvite.claimed'
+  | 'adminInvite.resent'
   | 'employee.created'
   | 'employee.archived'
   | 'token.created'

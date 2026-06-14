@@ -341,3 +341,118 @@ export async function claimAdminInvite(
   await auth.setCustomUserClaims(decoded.uid, { role: 'adminEmpresa', companyIds: [invite.companyId] });
   return { ok: true };
 }
+
+// ─── resendAdminInvite ────────────────────────────────────────────────────────
+
+export type ResendAdminInviteResult =
+  | { ok: true; emailSent: boolean }
+  | { ok: false; reason: 'not_found' | 'already_claimed' | 'no_pending_invite' | 'mint_failed' };
+
+export interface ResendAdminInviteInput {
+  companyId: string;
+  partnerUid: string;
+  actorUid: string;
+}
+
+export async function resendAdminInvite(
+  deps: DispatchInviteEmailDeps,
+  input: ResendAdminInviteInput
+): Promise<ResendAdminInviteResult> {
+  const { db } = deps;
+  const { companyId, partnerUid, actorUid } = input;
+
+  // 1. Ownership check
+  const companySnap = await db.collection('companies').doc(companyId).get();
+  if (!companySnap.exists) return { ok: false, reason: 'not_found' };
+  const companyData = companySnap.data();
+  if (!companyData || companyData['partnerUid'] !== partnerUid) {
+    return { ok: false, reason: 'not_found' };
+  }
+
+  // 2. Already claimed?
+  if (companyData['companyAdminUid'] !== null && companyData['companyAdminUid'] !== undefined) {
+    return { ok: false, reason: 'already_claimed' };
+  }
+
+  // 3. Find pending invite
+  const inviteQuery = await db
+    .collection('adminInvites')
+    .where('companyId', '==', companyId)
+    .where('status', '==', 'pending')
+    .limit(1)
+    .get();
+
+  if (inviteQuery.empty) return { ok: false, reason: 'no_pending_invite' };
+
+  const inviteDoc = inviteQuery.docs[0];
+  const inviteToken = inviteDoc.id;
+
+  const parsed = ParsedInviteSchema.safeParse(inviteDoc.data());
+  if (!parsed.success) return { ok: false, reason: 'no_pending_invite' };
+
+  const { email, companyName, expiresAt } = parsed.data;
+
+  if (expiresAt !== null && expiresAt >= new Date()) {
+    // 6. Reuse branch — same token, same URL (expiresAt narrowed to Date)
+    const auditRef = db.collection('companies').doc(companyId).collection('audit').doc();
+    await auditRef.set({
+      action: 'adminInvite.resent',
+      actorUid,
+      timestamp: FieldValue.serverTimestamp(),
+      meta: { inviteToken, companyId, reused: true },
+    });
+
+    const emailResult = await dispatchAdminInviteEmail(deps, {
+      inviteToken,
+      email,
+      companyName,
+      expiresAt,
+    });
+
+    return { ok: true, emailSent: emailResult.ok };
+  }
+
+  // 7. Remint branch — old invite expired
+  const tokenResult = await generateUniqueInviteToken(db);
+  if (!tokenResult.ok) return { ok: false, reason: 'mint_failed' };
+
+  const newToken = tokenResult.value;
+  const newExpiresAt = new Date(Date.now() + inviteExpiryDays * 24 * 60 * 60 * 1000);
+
+  const oldInviteRef = db.collection('adminInvites').doc(inviteToken);
+  const newInviteRef = db.collection('adminInvites').doc(newToken);
+  const auditRef = db.collection('companies').doc(companyId).collection('audit').doc();
+
+  await db.runTransaction(async (t) => {
+    t.update(oldInviteRef, { status: 'expired' });
+    t.set(newInviteRef, {
+      companyId,
+      companyName,
+      email,
+      status: 'pending',
+      createdAt: FieldValue.serverTimestamp(),
+      expiresAt: newExpiresAt,
+      createdBy: actorUid,
+      claimedAt: null,
+      claimedByUid: null,
+      lastSentAt: null,
+      lastSendStatus: null,
+      sendCount: 0,
+    });
+    t.set(auditRef, {
+      action: 'adminInvite.resent',
+      actorUid,
+      timestamp: FieldValue.serverTimestamp(),
+      meta: { oldToken: inviteToken, newToken, companyId, reused: false },
+    });
+  });
+
+  const emailResult = await dispatchAdminInviteEmail(deps, {
+    inviteToken: newToken,
+    email,
+    companyName,
+    expiresAt: newExpiresAt,
+  });
+
+  return { ok: true, emailSent: emailResult.ok };
+}

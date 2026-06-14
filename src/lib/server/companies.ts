@@ -1,9 +1,11 @@
+import { FieldValue } from 'firebase-admin/firestore';
 import type { Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import {
   CompanySchema,
   CompanyCountersSchema,
   AssessmentSchema,
+  type AuditAction,
   type CompanyStats,
   type Role,
   type RoleStats,
@@ -18,6 +20,7 @@ export interface CompanyWithId {
   name: string;
   companyAdminUid: string | null;
   partnerUid: string;
+  pendingAdminEmail?: string | null;
   stats?: Omit<CompanyStats, 'updatedAt'>;
   counters?: { tokensCreated: number; employeesActive: number; employeesCompleted: number };
 }
@@ -255,6 +258,7 @@ export async function getCompanyForPartner(
     name: parsed.data.name,
     companyAdminUid: parsed.data.companyAdminUid,
     partnerUid: parsed.data.partnerUid,
+    pendingAdminEmail: parsed.data.pendingAdminEmail ?? null,
     stats: s ? { weightedIsme: s.weightedIsme, byRole: s.byRole } : undefined,
     counters: c
       ? {
@@ -333,6 +337,44 @@ export interface PartnerPortfolioRow {
 export function computeCompletionPct(completed: number, active: number): number | null {
   if (active === 0) return null;
   return Math.min(100, Math.round((completed / active) * 100));
+}
+
+// ─── renameCompany ────────────────────────────────────────────────────────────
+
+class RenameNotFoundError extends Error {}
+
+export async function renameCompany(
+  db: Firestore,
+  input: { companyId: string; partnerUid: string; name: string; actorUid: string }
+): Promise<{ ok: true } | { ok: false; reason: 'not_found' }> {
+  const { companyId, partnerUid, name, actorUid } = input;
+  const companyRef = db.collection('companies').doc(companyId);
+  const auditRef = db.collection('companies').doc(companyId).collection('audit').doc();
+
+  try {
+    await db.runTransaction(async (t) => {
+      const snap = await t.get(companyRef);
+      if (!snap.exists) throw new RenameNotFoundError();
+
+      const data = snap.data();
+      if (!data || data['partnerUid'] !== partnerUid) throw new RenameNotFoundError();
+
+      const oldName: unknown = data['name'];
+
+      t.update(companyRef, { name });
+      t.set(auditRef, {
+        action: 'company.renamed' satisfies AuditAction,
+        actorUid,
+        timestamp: FieldValue.serverTimestamp(),
+        meta: { companyId, oldName, newName: name },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RenameNotFoundError) return { ok: false, reason: 'not_found' };
+    throw err;
+  }
+
+  return { ok: true };
 }
 
 /**
